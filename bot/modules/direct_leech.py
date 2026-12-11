@@ -11,8 +11,12 @@ from wzgram import filters
 from wzgram.types import InlineKeyboardMarkup, InlineKeyboardButton
 from bot import LOGGER
 from bot.core.config_manager import ZxConfig
+from bot.core.db_manager import DbManager
 from bot.core.zx_client import ZxClient
 from bot.helper.utils import format_size, format_time, get_progress_bar
+from bot.helper.security import is_authorized, check_storage_and_limit
+from bot.helper.media_utils import is_video, get_media_info, take_thumbnail, split_file
+from bot.modules.user_settings import THUMB_DIR
 
 ACTIVE_TASKS = {}
 
@@ -24,6 +28,15 @@ def sanitize_filename(name: str, fallback: str) -> str:
         base, ext = os.path.splitext(name)
         name = base[:90] + ext[:10]
     return name
+
+def apply_user_affixes(name: str, user_data: dict) -> str:
+    base, ext = os.path.splitext(name)
+    raw_prefix = user_data.get("file_prefix") if user_data.get("file_prefix") is not None else ZxConfig.FILE_PREFIX
+    raw_suffix = user_data.get("file_suffix") if user_data.get("file_suffix") is not None else ZxConfig.FILE_SUFFIX
+
+    prefix = f"{raw_prefix} " if raw_prefix else ""
+    suffix = f" {raw_suffix}" if raw_suffix else ""
+    return f"{prefix}{base}{suffix}{ext}".strip()
 
 def load_leech_handlers():
     bot = ZxClient.bot
@@ -40,20 +53,51 @@ def load_leech_handlers():
 
     @bot.on_message(filters.command([f"leech{suffix}"]))
     async def leech_cmd(_, message):
-        user_mention = message.from_user.mention if message.from_user else "User"
-        args = message.text.split(maxsplit=1)
+        if not is_authorized(message):
+            return await message.reply_text(
+                "◈ <b>𝗭𝘅𝗭𝗼𝗻𝗲 𝗔𝗰𝗰𝗲𝘀𝘀 𝗗𝗲𝗻𝗶𝗲𝗱</b>\n"
+                "────────────────────────\n"
+                "┌ Status : Unauthorized User / Chat\n"
+                "└ Action : Contact owner for access"
+            )
 
-        if len(args) < 2 or not args[1].startswith(("http://", "https://")):
-            err_text = (
+        if ZxConfig.DISABLE_LEECH:
+            return await message.reply_text(
+                "◈ <b>𝗭𝘅𝗭𝗼𝗻𝗲 𝗦𝘆𝘀𝘁𝗲𝗺 𝗡𝗼𝘁𝗶𝗰𝗲</b>\n"
+                "────────────────────────\n"
+                "└ Leech feature is currently disabled by Owner."
+            )
+
+        uid = message.from_user.id if message.from_user else 0
+        user_mention = message.from_user.mention if message.from_user else "User"
+        user_data = DbManager.get_user_data(uid)
+
+        raw_text = message.text.split(maxsplit=1)
+        if len(raw_text) < 2:
+            return await message.reply_text(
                 "◈ <b>𝗭𝘅𝗭𝗼𝗻𝗲 𝗦𝘆𝘀𝘁𝗲𝗺 𝗡𝗼𝘁𝗶𝗰𝗲</b>\n"
                 "────────────────────────\n"
                 "┌ Status : Invalid Request\n"
-                "├ Reason : No valid HTTP/HTTPS link provided\n"
-                f"└ Usage  : <code>/leech{suffix} https://example.com</code>"
+                f"├ Usage  : <code>/leech{suffix} https://link.com</code>\n"
+                f"└ Rename : <code>/leech{suffix} https://link.com -n NewName.mp4</code>"
             )
-            return await message.reply_text(err_text)
 
-        url = args[1].strip()
+        cmd_body = raw_text[1].strip()
+        custom_name = None
+        if " -n " in cmd_body:
+            url_part, name_part = cmd_body.split(" -n ", maxsplit=1)
+            url = url_part.strip()
+            custom_name = name_part.strip()
+        else:
+            url = cmd_body
+
+        if not url.startswith(("http://", "https://")):
+            return await message.reply_text(
+                "◈ <b>𝗭𝘅𝗭𝗼𝗻𝗲 𝗦𝘆𝘀𝘁𝗲𝗺 𝗡𝗼𝘁𝗶𝗰𝗲</b>\n"
+                "────────────────────────\n"
+                "└ Invalid HTTP/HTTPS URL provided."
+            )
+
         task_id = uuid.uuid4().hex[:6]
         ACTIVE_TASKS[task_id] = {"cancelled": False}
 
@@ -72,24 +116,28 @@ def load_leech_handlers():
         )
 
         start_time = time.time()
-        file_path = None
         raw_url_name = unquote(url.split("/")[-1].split("?")[0])
-        file_name = sanitize_filename(raw_url_name, f"zx_file_{task_id}")
+        file_name = sanitize_filename(custom_name or raw_url_name, f"zx_file_{task_id}")
 
         try:
-            # 1. Downloading Stage
             async with aiohttp.ClientSession() as session:
                 async with session.get(url) as resp:
                     if resp.status != 200:
                         raise Exception(f"HTTP Error {resp.status}")
 
-                    cd = resp.headers.get("Content-Disposition", "")
-                    if "filename=" in cd:
-                        match = re.findall(r'filename\*?=(?:UTF-8\'\')?["\']?([^"\';]+)', cd, flags=re.IGNORECASE)
-                        if match:
-                            file_name = sanitize_filename(unquote(match[0]), file_name)
+                    if not custom_name:
+                        cd = resp.headers.get("Content-Disposition", "")
+                        if "filename=" in cd:
+                            match = re.findall(r'filename\*?=(?:UTF-8\'\')?["\']?([^"\';]+)', cd, flags=re.IGNORECASE)
+                            if match:
+                                file_name = sanitize_filename(unquote(match[0]), file_name)
 
                     total_size = int(resp.headers.get("Content-Length", 0))
+                    ok, reason = check_storage_and_limit(total_size, ZxConfig.DIRECT_LIMIT)
+                    if not ok:
+                        raise Exception(reason)
+
+                    file_name = apply_user_affixes(file_name, user_data)
                     file_path = os.path.join(dl_dir, file_name)
                     downloaded = 0
                     last_update = time.time()
@@ -132,55 +180,99 @@ def load_leech_handlers():
                                     pass
                                 last_update = now
 
-            # 2. Uploading Stage
-            up_start = time.time()
-            last_up_update = time.time()
+            # Split handling (Safe 2000 MiB default or User Custom Split Size)
+            safe_bot_limit = 2097152000  # 2000 MiB safe limit for standard bots
+            max_allowed = ZxClient.MAX_SPLIT_SIZE if ZxClient.IS_PREMIUM_USER else safe_bot_limit
+            user_split = user_data.get("split_size", ZxConfig.DEFAULT_SPLIT_SIZE)
+            split_limit = min(user_split, max_allowed)
+            equal_splits = user_data.get("equal_splits", ZxConfig.EQUAL_PARTS)
+
+            files_to_upload = await split_file(file_path, split_limit, equal_splits)
+            total_parts = len(files_to_upload)
+
+            uploader_client = ZxClient.user if (ZxConfig.USER_TRANSMISSION and ZxClient.user) else ZxClient.bot
+
+            # Determine Target Chat (User Dest -> EL_CHANNEL -> Current Chat)
+            user_dest = user_data.get("leech_dest", "Current Chat")
+            if str(user_dest).lstrip("-").isdigit():
+                target_chat = int(user_dest)
+            elif str(ZxConfig.EL_CHANNEL).lstrip("-").isdigit():
+                target_chat = int(ZxConfig.EL_CHANNEL)
+            else:
+                target_chat = message.chat.id
+
+            as_media = user_data.get("upload_as_media", ZxConfig.UPLOAD_AS_MEDIA)
+            user_thumb_file = os.path.join(THUMB_DIR, f"{uid}.jpg")
+            custom_thumb = user_thumb_file if os.path.exists(user_thumb_file) else None
+
+            for idx, part_path in enumerate(files_to_upload, start=1):
+                part_name = os.path.basename(part_path)
+                up_start = time.time()
+                last_up_update = time.time()
 
             async def upload_progress(current, total):
-                nonlocal last_up_update
-                if ACTIVE_TASKS.get(task_id, {}).get("cancelled"):
-                    raise Exception("Stopped during Uploading")
+                    nonlocal last_up_update
+                    if ACTIVE_TASKS.get(task_id, {}).get("cancelled"):
+                        raise Exception("Stopped during Uploading")
 
-                now = time.time()
-                if now - last_up_update >= ZxConfig.STATUS_REFRESH_SEC:
-                    elapsed = now - up_start
-                    speed = current / elapsed if elapsed > 0 else 0
-                    pct = (current / total * 100) if total > 0 else 0
-                    eta = ((total - current) / speed) if speed > 0 else 0
-                    bar = get_progress_bar(pct)
+                    now = time.time()
+                    if now - last_up_update >= ZxConfig.STATUS_REFRESH_SEC:
+                        elapsed = now - up_start
+                        speed = current / elapsed if elapsed > 0 else 0
+                        pct = (current / total * 100) if total > 0 else 0
+                        eta = ((total - current) / speed) if speed > 0 else 0
+                        bar = get_progress_bar(pct)
 
-                    status_text = (
-                        f"◈ <b>{ZxConfig.BOT_HEADER_TEXT}</b>\n"
-                        "────────────────────────\n"
-                        f"┌ <code>{file_name}</code>\n"
-                        f"├ [{bar}] {pct:.2f}%\n"
-                        "├ Status  : Uploading to Telegram\n"
-                        f"├ Size    : {format_size(current)} / {format_size(total)}\n"
-                        f"├ Speed   : {format_size(speed)}/s | ETA: {format_time(eta)}\n"
-                        f"└ User    : {user_mention}"
+                        status_text = (
+                            f"◈ <b>{ZxConfig.BOT_HEADER_TEXT}</b>\n"
+                            "────────────────────────\n"
+                            f"┌ <code>{part_name}</code>\n"
+                            f"├ [{bar}] {pct:.2f}%\n"
+                            f"├ Status  : Uploading ({idx}/{total_parts})\n"
+                            f"├ Size    : {format_size(current)} / {format_size(total)}\n"
+                            f"├ Speed   : {format_size(speed)}/s | ETA: {format_time(eta)}\n"
+                            f"└ User    : {user_mention}"
+                        )
+                        try:
+                            await status_msg.edit_text(status_text, reply_markup=cancel_btn)
+                        except Exception:
+                            pass
+                        last_up_update = now
+
+                part_size = os.path.getsize(part_path)
+                caption = (
+                    "◈ <b>𝗭𝘅𝗭𝗼𝗻𝗲 𝗧𝗮𝘀𝗸 𝗖𝗼𝗺𝗽𝗹𝗲𝘁𝗲𝗱</b>\n"
+                    "────────────────────────\n"
+                    f"┌ Name  : <code>{part_name}</code>\n"
+                    f"├ Size  : {format_size(part_size)}\n"
+                    "├ Mode  : Leech (Telegram)\n"
+                    f"├ Time  : {format_time(time.time() - start_time)}\n"
+                    f"└ User  : {user_mention}"
+                )
+
+                if as_media and is_video(part_path) and total_parts == 1:
+                    dur, w, h = await get_media_info(part_path)
+                    thumb = custom_thumb or await take_thumbnail(part_path, dl_dir, dur)
+                    await uploader_client.send_video(
+                        chat_id=target_chat,
+                        video=part_path,
+                        caption=caption,
+                        duration=dur,
+                        width=w,
+                        height=h,
+                        thumb=thumb,
+                        supports_streaming=True,
+                        progress=upload_progress,
                     )
-                    try:
-                        await status_msg.edit_text(status_text, reply_markup=cancel_btn)
-                    except Exception:
-                        pass
-                    last_up_update = now
+                else:
+                    await uploader_client.send_document(
+                        chat_id=target_chat,
+                        document=part_path,
+                        caption=caption,
+                        thumb=custom_thumb,
+                        progress=upload_progress,
+                    )
 
-            final_size = os.path.getsize(file_path)
-            caption = (
-                "◈ <b>𝗭𝘅𝗭𝗼𝗻𝗲 𝗧𝗮𝘀𝗸 𝗖𝗼𝗺𝗽𝗹𝗲𝘁𝗲𝗱</b>\n"
-                "────────────────────────\n"
-                f"┌ Name  : <code>{file_name}</code>\n"
-                f"├ Size  : {format_size(final_size)}\n"
-                "├ Mode  : Leech (Telegram)\n"
-                f"├ Time  : {format_time(time.time() - start_time)}\n"
-                f"└ User  : {user_mention}"
-            )
-
-            await message.reply_document(
-                document=file_path,
-                caption=caption,
-                progress=upload_progress,
-            )
             await status_msg.delete()
 
         except Exception as e:
