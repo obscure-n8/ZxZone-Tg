@@ -26,7 +26,7 @@ def load_basic_handlers():
             "────────────────────────\n"
             f"┌ User   : {user_mention}\n"
             "├ Status : Online & Operational\n"
-            "├ Engine : Direct | Aria2c | YT-DLP\n"
+            "├ Engine : Direct | yt-dlp | qBittorrent\n"
             f"└ Help   : Send /help{suffix} for commands"
         )
         await message.reply_text(
@@ -42,7 +42,9 @@ def load_basic_handlers():
             "────────────────────────\n"
             f"┌ /start{suffix} : Check bot status\n"
             f"├ /ping{suffix}  : Check server latency\n"
-            f"└ /leech{suffix} : Leech direct link to Telegram"
+            f"├ /leech{suffix} : Leech direct HTTP link\n"
+            f"├ /ytdlleech{suffix} : Leech M3U8/video with quality selection\n"
+            f"└ /qbleech{suffix} : Leech torrent/magnet via qBittorrent"
         )
         await message.reply_text(text)
 
