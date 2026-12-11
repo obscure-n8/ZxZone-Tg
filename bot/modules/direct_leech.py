@@ -18,6 +18,7 @@ from bot.helper.security import is_authorized, check_storage_and_limit
 from bot.helper.media_utils import is_video, is_audio, get_media_info, take_thumbnail, split_file, split_video_media
 from bot.modules.user_settings import THUMB_DIR
 from bot.helper.status_ui import build_status_text
+from bot.helper.qbt_manager import QBT
 
 ACTIVE_TASKS = {}
 
@@ -86,10 +87,11 @@ async def _cancel_shared_task(gid, reply_target=None):
     if owner == "advanced_leech":
         from bot.modules import advanced_leech
         torrent_hash = task.get("torrent_hash")
-        if torrent_hash and advanced_leech.QBT_CLIENT:
+        qbt_client = QBT.client
+        if torrent_hash and qbt_client:
             try:
                 await asyncio.to_thread(
-                    advanced_leech.QBT_CLIENT.torrents_delete,
+                    qbt_client.torrents_delete,
                     torrent_hashes=torrent_hash,
                     delete_files=True,
                 )
