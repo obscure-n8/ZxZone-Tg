@@ -24,6 +24,7 @@ from bot.helper.media_utils import is_video, get_media_info, take_thumbnail, spl
 from bot.helper.utils import format_size, format_time, get_progress_bar
 from bot.helper.security import is_authorized, check_storage_and_limit
 from bot.modules.user_settings import THUMB_DIR
+from bot.helper.status_ui import build_status_text, status_keyboard
 
 TASKS = {}
 PENDING_YTDL = {}
@@ -33,8 +34,38 @@ QBT_LOCK = asyncio.Lock()
 
 
 def _buttons(gid):
-    return InlineKeyboardMarkup([[InlineKeyboardButton("Refresh", callback_data=f"adv_refresh_{gid}"),
-                                  InlineKeyboardButton("Cancel", callback_data=f"adv_cancel_{gid}")]])
+    return status_keyboard(gid)
+
+
+async def _status(
+    task, *, file_name=None, pct=0, stage_status="Working",
+    done_size="0 B", total_size="0 B", speed="0 B", eta="Calculating",
+    engine_name=None,
+):
+    task["file_name"] = file_name or task.get("file_name") or "Preparing task"
+    task["stage"] = stage_status
+    task["pct"] = pct
+    task["text"] = build_status_text(
+        file_name=task["file_name"], pct=pct, stage_status=stage_status,
+        done_size=done_size, total_size=total_size, speed=speed, eta=eta,
+        engine_name=engine_name or task.get("engine_name", "Direct"),
+        user_mention=task.get("user_mention", "User"), gid=task["gid"],
+    )
+    try:
+        await task["message"].edit_text(task["text"], reply_markup=_buttons(task["gid"]))
+    except Exception:
+        pass
+
+
+async def _auto_refresh(task):
+    while not task.get("done"):
+        await asyncio.sleep(10)
+        if task.get("done"):
+            break
+        try:
+            await task["message"].edit_text(task.get("text", "Working..."), reply_markup=_buttons(task["gid"]))
+        except Exception:
+            pass
 
 
 def _clean_name(value, fallback):
@@ -49,25 +80,6 @@ def _target_chat(message, user_data):
     if str(ZxConfig.EL_CHANNEL).lstrip('-').isdigit():
         return int(ZxConfig.EL_CHANNEL)
     return message.chat.id
-
-
-async def _status(task, text):
-    task["text"] = text
-    try:
-        await task["message"].edit_text(text, reply_markup=_buttons(task["gid"]))
-    except Exception:
-        pass
-
-
-async def _auto_refresh(task):
-    while not task.get("done"):
-        await asyncio.sleep(10)
-        if task.get("done"):
-            break
-        try:
-            await task["message"].edit_text(task.get("text", "Working..."), reply_markup=_buttons(task["gid"]))
-        except Exception:
-            pass
 
 
 async def _ensure_qbt():
@@ -155,6 +167,12 @@ async def _upload_result(task, file_path, start_time, mode):
     target = _target_chat(message, user_data)
     split_cap = ZxClient.MAX_SPLIT_SIZE if ZxClient.IS_PREMIUM_USER else 2_000_000_000
     split_size = min(int(user_data.get("split_size", ZxConfig.DEFAULT_SPLIT_SIZE)), split_cap)
+    source_size = os.path.getsize(file_path)
+    await _status(
+        task, file_name=os.path.basename(file_path), pct=0, stage_status="Splitting",
+        done_size="0 B", total_size=format_size(source_size), speed="0 B",
+        eta="Calculating", engine_name=task["engine_name"],
+    )
     parts = await split_file(file_path, split_size, user_data.get("equal_splits", ZxConfig.EQUAL_PARTS))
     thumb_file = os.path.join(THUMB_DIR, f"{uid}.jpg")
     custom_thumb = thumb_file if os.path.exists(thumb_file) else None
@@ -162,35 +180,50 @@ async def _upload_result(task, file_path, start_time, mode):
         if task.get("cancelled"):
             raise asyncio.CancelledError
         size = os.path.getsize(part)
-        caption = (f"◈ <b>𝗭𝘅𝗭𝗼𝗻𝗲 𝗧𝗮𝘀𝗸 𝗖𝗼𝗺𝗽𝗹𝗲𝘁𝗲𝗱</b>\n"
-                   "────────────────────────\n"
-                   f"┌ Name : <code>{os.path.basename(part)}</code>\n"
-                   f"├ Size : {format_size(size)}\n├ Mode : {mode}\n"
-                   f"├ Part : {idx}/{len(parts)}\n├ Time : {format_time(time.time()-start_time)}\n"
-                   f"└ User : {message.from_user.mention if message.from_user else 'User'}")
+        part_name = os.path.basename(part)
+        user_mention = task["user_mention"]
+        caption = (
+            "◈ <b>ZxZone Task Completed</b>\n"
+            "────────────────────────\n"
+            f"┌ Name : <code>{part_name}</code>\n"
+            f"├ Size : {format_size(size)}\n"
+            f"├ Mode : {mode}\n"
+            f"├ Part : {idx}/{len(parts)}\n"
+            f"├ Time : {format_time(time.time()-start_time)}\n"
+            f"└ User : {user_mention}"
+        )
+        last_progress = [time.monotonic(), 0]
         async def progress(current, total):
             if task.get("cancelled"):
                 raise asyncio.CancelledError
             now = time.monotonic()
-            if now - task.get("last_progress_edit", 0) >= 5:
-                task["last_progress_edit"] = now
-                elapsed = max(0.1, time.time() - start_time)
+            if now - last_progress[0] >= 4:
+                elapsed = max(0.01, now - last_progress[0])
+                speed = max(0, current - last_progress[1]) / elapsed
+                last_progress[:] = [now, current]
                 pct = current * 100 / total if total else 0
-                await _status(task, f"◈ <b>{ZxConfig.BOT_HEADER_TEXT}</b>\n────────────────────────\n"
-                             f"┌ <code>{os.path.basename(part)}</code>\n├ [{get_progress_bar(pct)}] {pct:.1f}%\n"
-                             f"├ Stage : Uploading ({idx}/{len(parts)})\n├ Size : {format_size(current)} / {format_size(total)}\n"
-                             f"├ Speed : {format_size(current/elapsed)}/s\n└ GID : <code>{gid}</code>")
+                await _status(
+                    task, file_name=part_name, pct=pct,
+                    stage_status=f"Uploading ({idx}/{len(parts)})",
+                    done_size=format_size(current), total_size=format_size(total),
+                    speed=format_size(speed), eta=format_time((total-current)/speed if speed else 0),
+                    engine_name="Telegram",
+                )
         if len(parts) == 1 and is_video(part):
             duration, width, height = await get_media_info(part)
             thumb = custom_thumb or await take_thumbnail(part, os.path.dirname(part), duration)
-            await uploader.send_video(chat_id=target, video=part, caption=caption, duration=duration,
-                                       width=width, height=height, thumb=thumb,
-                                       supports_streaming=True, progress=progress)
+            await uploader.send_video(
+                chat_id=target, video=part, caption=caption, duration=duration,
+                width=width, height=height, thumb=thumb,
+                supports_streaming=True, progress=progress,
+            )
         elif len(parts) == 1 and part.lower().endswith((".mp3", ".m4a", ".flac", ".wav", ".ogg", ".opus", ".aac")):
             await uploader.send_audio(chat_id=target, audio=part, caption=caption, progress=progress)
         else:
-            await uploader.send_document(chat_id=target, document=part, caption=caption,
-                                          thumb=custom_thumb, progress=progress)
+            await uploader.send_document(
+                chat_id=target, document=part, caption=caption,
+                thumb=custom_thumb, progress=progress,
+            )
 
 
 async def _run_ytdlp(task, url, quality, custom_name=None):
@@ -198,32 +231,52 @@ async def _run_ytdlp(task, url, quality, custom_name=None):
     folder = task["folder"]
     os.makedirs(folder, exist_ok=True)
     started = time.time()
-    await _status(task, f"◈ <b>{ZxConfig.BOT_HEADER_TEXT}</b>\n────────────────────────\n┌ Stage : Downloading\n├ Quality : {quality}\n└ GID : <code>{gid}</code>")
+    task["engine_name"] = "yt-dlp"
+    await _status(
+        task, file_name=task["file_name"], pct=0, stage_status="Downloading",
+        done_size="0 B", total_size="Unknown", speed="0 B", eta="Calculating",
+        engine_name="yt-dlp",
+    )
     loop = asyncio.get_running_loop()
     last_edit = [0.0]
+
     def hook(data):
         if task.get("cancelled"):
             raise yt_dlp.utils.DownloadError("Task cancelled by user")
         now = time.monotonic()
-        if now - last_edit[0] < 4:
+        if now - last_edit[0] < 3 and data.get("status") != "finished":
             return
         last_edit[0] = now
-        downloaded = data.get("downloaded_bytes", 0)
+        downloaded = data.get("downloaded_bytes", 0) or 0
         total = data.get("total_bytes") or data.get("total_bytes_estimate") or 0
-        speed = data.get("速度") or data.get("speed") or 0
+        speed = data.get("speed") or 0
+        eta = data.get("eta") or 0
+        filename = os.path.basename(data.get("filename") or task["file_name"])
         pct = downloaded * 100 / total if total else 0
-        txt = (f"◈ <b>{ZxConfig.BOT_HEADER_TEXT}</b>\n────────────────────────\n"
-               f"┌ Stage : Downloading (yt-dlp)\n├ [{get_progress_bar(pct)}] {pct:.1f}%\n"
-               f"├ Size : {format_size(downloaded)} / {format_size(total)}\n"
-               f"├ Speed : {format_size(speed)}/s\n└ GID : <code>{gid}</code>")
-        asyncio.run_coroutine_threadsafe(_status(task, txt), loop)
+        coro = _status(
+            task, file_name=filename, pct=pct, stage_status="Downloading",
+            done_size=format_size(downloaded),
+            total_size=format_size(total) if total else "Unknown",
+            speed=format_size(speed), eta=format_time(eta),
+            engine_name="yt-dlp",
+        )
+        asyncio.run_coroutine_threadsafe(coro, loop)
+
     def download():
-        opts = {"format": quality, "outtmpl": os.path.join(folder, "%(title).150B.%(ext)s"),
-                "merge_output_format": "mkv", "noplaylist": True, "progress_hooks": [hook],
-                "quiet": True, "no_warnings": True, "continuedl": True}
+        opts = {
+            "format": quality,
+            "outtmpl": os.path.join(folder, "%(title).150B.%(ext)s"),
+            "merge_output_format": "mkv",
+            "noplaylist": True,
+            "progress_hooks": [hook],
+            "quiet": True,
+            "no_warnings": True,
+            "continuedl": True,
+        }
         with yt_dlp.YoutubeDL(opts) as ydl:
             info = ydl.extract_info(url, download=True)
             return ydl.prepare_filename(info)
+
     path = await asyncio.to_thread(download)
     if task.get("cancelled"):
         raise asyncio.CancelledError
@@ -238,10 +291,10 @@ async def _run_ytdlp(task, url, quality, custom_name=None):
             new_path += os.path.splitext(path)[1]
         os.replace(path, new_path)
         path = new_path
+    task["file_name"] = os.path.basename(path)
     ok, reason = check_storage_and_limit(os.path.getsize(path), ZxConfig.YTDLP_LIMIT)
     if not ok:
         raise RuntimeError(reason)
-    await _status(task, f"◈ <b>{ZxConfig.BOT_HEADER_TEXT}</b>\n────────────────────────\n┌ Stage : Preparing Upload\n├ File : <code>{os.path.basename(path)}</code>\n└ GID : <code>{gid}</code>")
     await _upload_result(task, path, started, "Leech (yt-dlp)")
 
 
@@ -250,11 +303,20 @@ async def _run_qbt(task, magnet_or_url, custom_name=None):
     folder = task["folder"]
     os.makedirs(folder, exist_ok=True)
     started = time.time()
+    task["engine_name"] = "qBittorrent"
+    await _status(
+        task, file_name=task["file_name"], pct=0, stage_status="Connecting to qBittorrent",
+        done_size="0 B", total_size="Unknown", speed="0 B", eta="Calculating",
+        engine_name="qBittorrent",
+    )
     client = await _ensure_qbt()
     if task.get("cancelled"):
         raise asyncio.CancelledError
     before = {t.hash for t in await asyncio.to_thread(client.torrents_info)}
-    await asyncio.to_thread(client.torrents_add, urls=magnet_or_url, save_path=os.path.abspath(folder), is_paused=False)
+    await asyncio.to_thread(
+        client.torrents_add, urls=magnet_or_url,
+        save_path=os.path.abspath(folder), is_paused=False,
+    )
     torrent = None
     for _ in range(40):
         if task.get("cancelled"):
@@ -270,26 +332,34 @@ async def _run_qbt(task, magnet_or_url, custom_name=None):
     task["torrent_hash"] = torrent.hash
     while True:
         if task.get("cancelled"):
-            await asyncio.to_thread(client.torrents_delete, torrent_hashes=torrent.hash, delete_files=True)
+            try:
+                await asyncio.to_thread(client.torrents_delete, torrent_hashes=torrent.hash, delete_files=True)
+            except Exception:
+                pass
             raise asyncio.CancelledError
         info = await asyncio.to_thread(client.torrents_info, torrent_hashes=torrent.hash)
         if not info:
             raise RuntimeError("Torrent disappeared from qBittorrent")
         t = info[0]
         pct = float(t.progress) * 100
-        status = str(t.state)
-        await _status(task, f"◈ <b>{ZxConfig.BOT_HEADER_TEXT}</b>\n────────────────────────\n"
-                     f"┌ <code>{t.name}</code>\n├ [{get_progress_bar(pct)}] {pct:.2f}%\n"
-                     f"├ Stage : Torrent Downloading\n├ Size : {format_size(t.downloaded)} / {format_size(t.size)}\n"
-                     f"├ Speed : {format_size(t.dlspeed)}/s | ETA : {format_time(t.eta if t.eta >= 0 else 0)}\n"
-                     f"├ State : {status}\n└ GID : <code>{gid}</code>")
-        if pct >= 99.99 and t.amount_left == 0:
+        state = str(t.state)
+        total = int(t.size or 0)
+        downloaded = int(t.downloaded or 0)
+        speed = int(t.dlspeed or 0)
+        eta = int(t.eta) if t.eta is not None and t.eta >= 0 else 0
+        task["file_name"] = t.name
+        await _status(
+            task, file_name=t.name, pct=pct, stage_status=f"Downloading ({state})",
+            done_size=format_size(downloaded), total_size=format_size(total),
+            speed=format_size(speed), eta=format_time(eta),
+            engine_name="qBittorrent",
+        )
+        if pct >= 99.99 and getattr(t, "amount_left", 0) == 0:
             break
-        if status in ("error", "missingFiles"):
-            raise RuntimeError(f"qBittorrent state: {status}")
+        if state in ("error", "missingFiles"):
+            raise RuntimeError(f"qBittorrent state: {state}")
         await asyncio.sleep(5)
     if custom_name:
-        # Rename a single-file torrent only; multi-file folder names are left intact.
         content = t.content_path
         if os.path.isfile(content):
             dest = os.path.join(folder, _clean_name(custom_name, os.path.basename(content)))
@@ -308,19 +378,32 @@ async def _run_qbt(task, magnet_or_url, custom_name=None):
     for path in files:
         if task.get("cancelled"):
             raise asyncio.CancelledError
+        task["file_name"] = os.path.basename(path)
         await _upload_result(task, path, started, "Leech (qBittorrent)")
 
 
 async def _start_task(message, kind, source, quality=None, custom_name=None):
     gid = f"zx{uuid.uuid4().hex[:7]}"
     folder = os.path.abspath(os.path.join("downloads", gid))
-    status_msg = await message.reply_text(
-        f"◈ <b>{ZxConfig.BOT_HEADER_TEXT}</b>\n────────────────────────\n"
-        f"┌ Stage : Initializing {kind}\n├ GID : <code>{gid}</code>\n└ Stop : /cancel_{gid}",
-        reply_markup=_buttons(gid))
-    task = {"gid": gid, "folder": folder, "message": status_msg, "source_message": message,
-            "text": "Initializing...", "cancelled": False, "done": False}
+    user = message.from_user
+    user_mention = user.mention if user else "User"
+    initial_name = custom_name or ("M3U8 stream" if kind == "yt-dlp" else "Torrent")
+    engine = "yt-dlp" if kind == "yt-dlp" else "qBittorrent"
+    task = {
+        "gid": gid, "folder": folder, "message": None, "source_message": message,
+        "text": "", "cancelled": False, "done": False, "runner": asyncio.current_task(),
+        "file_name": initial_name, "user_mention": user_mention,
+        "engine_name": engine, "stage": "Initializing",
+    }
     TASKS[gid] = task
+    initial_text = build_status_text(
+        file_name=initial_name, pct=0, stage_status=f"Initializing {kind}",
+        done_size="0 B", total_size="Unknown", speed="0 B", eta="Calculating",
+        engine_name=engine, user_mention=user_mention, gid=gid,
+    )
+    task["text"] = initial_text
+    status_msg = await message.reply_text(initial_text, reply_markup=_buttons(gid))
+    task["message"] = status_msg
     refresher = asyncio.create_task(_auto_refresh(task))
     try:
         if kind == "yt-dlp":
@@ -331,19 +414,51 @@ async def _start_task(message, kind, source, quality=None, custom_name=None):
             await status_msg.delete()
         except Exception:
             pass
-        await message.reply_text(f"◈ <b>𝗭𝘅𝗭𝗼𝗻𝗲 𝗧𝗮𝘀𝗸 Completed</b>\n────────────────────────\n└ GID : <code>{gid}</code>")
+        await message.reply_text(
+            "◈ <b>ZxZone Task Completed</b>\n"
+            "────────────────────────\n"
+            f"└ GID : <code>{gid}</code>"
+        )
     except asyncio.CancelledError:
-        await message.reply_text(f"◈ <b>𝗭𝘅𝗭𝗼𝗻𝗲 𝗧𝗮𝘀𝗸 Cancelled</b>\n└ GID : <code>{gid}</code>")
+        task["cancelled"] = True
         try:
             await status_msg.delete()
         except Exception:
             pass
+        if not task.get("cancel_notified"):
+            await message.reply_text(
+                "◈ <b>ZxZone Task Cancelled</b>\n"
+                "────────────────────────\n"
+                f"┌ Name   : <code>{task.get('file_name', initial_name)}</code>\n"
+                f"├ GID    : <code>{gid}</code>\n"
+                "├ Stage  : Removed from Status\n"
+                f"└ User   : {user_mention}"
+            )
     except Exception as exc:
-        LOGGER.exception("Advanced leech failed")
-        try:
-            await status_msg.edit_text(f"◈ <b>𝗭𝘅𝗭𝗼𝗻𝗲 𝗧𝗮𝘀𝗸 Failed</b>\n────────────────────────\n└ Reason : <code>{str(exc)[:700]}</code>")
-        except Exception:
-            pass
+        if task.get("cancelled"):
+            try:
+                await status_msg.delete()
+            except Exception:
+                pass
+            if not task.get("cancel_notified"):
+                await message.reply_text(
+                    "◈ <b>ZxZone Task Cancelled</b>\n"
+                    "────────────────────────\n"
+                    f"┌ Name   : <code>{task.get('file_name', initial_name)}</code>\n"
+                    f"├ GID    : <code>{gid}</code>\n"
+                    "├ Stage  : Removed from Status\n"
+                    f"└ User   : {user_mention}"
+                )
+        else:
+            LOGGER.exception("Advanced leech failed")
+            try:
+                await status_msg.edit_text(
+                    "◈ <b>ZxZone Task Failed</b>\n"
+                    "────────────────────────\n"
+                    f"└ Reason : <code>{str(exc)[:700]}</code>"
+                )
+            except Exception:
+                pass
     finally:
         task["done"] = True
         refresher.cancel()
@@ -355,46 +470,6 @@ async def _start_task(message, kind, source, quality=None, custom_name=None):
 def load_advanced_leech_handlers():
     bot = ZxClient.bot
     suffix = ZxConfig.CMD_SUFFIX
-
-    @bot.on_callback_query(filters.regex(r"^adv_refresh_"))
-    async def adv_refresh(_, query):
-        gid = query.data.removeprefix("adv_refresh_")
-        task = TASKS.get(gid)
-        if not task:
-            return await query.answer("Task is no longer active", show_alert=True)
-        try:
-            await query.message.edit_text(task.get("text", "Working..."), reply_markup=_buttons(gid))
-        except Exception:
-            pass
-        await query.answer("Status refreshed")
-
-    @bot.on_callback_query(filters.regex(r"^adv_cancel_"))
-    async def adv_cancel(_, query):
-        gid = query.data.removeprefix("adv_cancel_")
-        task = TASKS.get(gid)
-        if task:
-            task["cancelled"] = True
-            if task.get("torrent_hash") and QBT_CLIENT:
-                try:
-                    await asyncio.to_thread(QBT_CLIENT.torrents_delete, torrent_hashes=task["torrent_hash"], delete_files=True)
-                except Exception:
-                    pass
-            await query.answer("Cancellation requested")
-        else:
-            await query.answer("Task already finished", show_alert=True)
-
-    @bot.on_message(filters.regex(r"^/cancel_([a-zA-Z0-9]+)"))
-    async def adv_cancel_cmd(_, message):
-        gid = message.matches[0].group(1)
-        task = TASKS.get(gid)
-        if task:
-            task["cancelled"] = True
-            if task.get("torrent_hash") and QBT_CLIENT:
-                try:
-                    await asyncio.to_thread(QBT_CLIENT.torrents_delete, torrent_hashes=task["torrent_hash"], delete_files=True)
-                except Exception:
-                    pass
-            await message.reply_text(f"Cancellation requested for <code>{gid}</code>")
 
     @bot.on_message(filters.command([f"ytdlleech{suffix}"]))
     async def ytdl_command(_, message):
