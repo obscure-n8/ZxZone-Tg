@@ -71,8 +71,9 @@ async def _auto_refresh(task):
 
 
 async def _ensure_qbt():
-    """Start local qBittorrent-nox once and obtain its session password."""
+    """Start local qBittorrent-nox with a localhost-only WebUI."""
     global QBT_PROCESS, QBT_CLIENT
+
     async with QBT_LOCK:
         if QBT_CLIENT:
             try:
@@ -80,40 +81,69 @@ async def _ensure_qbt():
                 return QBT_CLIENT
             except Exception:
                 QBT_CLIENT = None
+
+        # Stop a stale process before starting a fresh instance.
         if QBT_PROCESS and QBT_PROCESS.returncode is None:
             QBT_PROCESS.terminate()
             try:
-                await asyncio.wait_for(QBT_PROCESS.wait(), 5)
+                await asyncio.wait_for(QBT_PROCESS.wait(), timeout=5)
             except asyncio.TimeoutError:
                 QBT_PROCESS.kill()
-        port = int(os.environ.get("QBITTORRENT_WEBUI_PORT", "8080"))
-        profile = os.path.abspath(os.environ.get("QBITTORRENT_PROFILE", "qbittorrent-profile"))
-        os.makedirs(profile, exist_ok=True)
-        QBT_PROCESS = await asyncio.create_subprocess_exec(
-            "qbittorrent-nox", "--webui-port", str(port), "--profile", profile,
-            "--confirm-legal-notice", stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.STDOUT,
+                await QBT_PROCESS.wait()
+
+        # qBittorrent-nox reads its default Linux configuration from this path.
+        config_dir = Path.home() / ".config" / "qBittorrent"
+        config_dir.mkdir(parents=True, exist_ok=True)
+        config_file = config_dir / "qBittorrent.conf"
+        config_file.write_text(
+            "[LegalNotice]\n"
+            "Accepted=true\n"
+            "[Preferences]\n"
+            "WebUI\\Address=127.0.0.1\n"
+            "WebUI\\Port=8090\n"
+            "WebUI\\LocalHostAuth=false\n"
+            "WebUI\\CSRFProtection=false\n",
+            encoding="utf-8",
         )
-        password = None
-        deadline = time.monotonic() + 25
+
+        # Newer qBittorrent-nox builds do not accept --webui-port as a CLI flag.
+        # The port and authentication settings are read from qBittorrent.conf.
+        QBT_PROCESS = await asyncio.create_subprocess_exec(
+            "qbittorrent-nox",
+            "--confirm-legal-notice",
+        )
+
+        # LocalHostAuth=false permits unauthenticated requests from 127.0.0.1.
+        # Do not wait for or parse a temporary stdout password.
+        QBT_CLIENT = qbittorrentapi.Client(
+            host="127.0.0.1",
+            port=8090,
+            username="",
+            password="",
+            REQUESTS_ARGS={"timeout": 5},
+        )
+
+        deadline = time.monotonic() + 30
+        last_error = None
         while time.monotonic() < deadline:
-            line = await asyncio.wait_for(QBT_PROCESS.stdout.readline(), timeout=max(0.2, deadline-time.monotonic()))
-            if not line:
-                if QBT_PROCESS.returncode is not None:
-                    break
-                continue
-            decoded = line.decode("utf-8", "ignore").strip()
-            LOGGER.info("qBittorrent: %s", decoded[-300:])
-            match = re.search(r"temporary password is provided for this session:\s*(\S+)", decoded, re.I)
-            if match:
-                password = match.group(1)
-                break
-        if not password:
-            raise RuntimeError("Could not obtain qBittorrent WebUI session password. Check qBittorrent-nox startup logs.")
-        QBT_CLIENT = qbittorrentapi.Client(host="127.0.0.1", port=port, username="admin", password=password,
-                                           REQUESTS_ARGS={"timeout": 15})
-        await asyncio.to_thread(QBT_CLIENT.auth_log_in)
-        return QBT_CLIENT
+            if QBT_PROCESS.returncode is not None:
+                QBT_CLIENT = None
+                raise RuntimeError(
+                    "qBittorrent-nox exited during startup "
+                    f"(exit code: {QBT_PROCESS.returncode})."
+                )
+            try:
+                await asyncio.to_thread(QBT_CLIENT.app_version)
+                return QBT_CLIENT
+            except Exception as exc:
+                last_error = exc
+                await asyncio.sleep(1)
+
+        QBT_CLIENT = None
+        raise RuntimeError(
+            "qBittorrent WebUI did not become available at "
+            f"http://127.0.0.1:8090 within 30 seconds: {last_error}"
+        )
 
 
 async def _upload_result(task, file_path, start_time, mode):
