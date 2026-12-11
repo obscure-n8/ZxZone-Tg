@@ -26,6 +26,10 @@ class ZxConfig:
     SERVICE_ACCOUNT_MODE = False
     RCLONE_DEST = ""
     RCLONE_ARGS = ""
+        
+    # System & Storage Protection
+    MIN_FREE_DISK_GB = 5
+
 
     # Leech & Media Customization
     BOT_PM = True
