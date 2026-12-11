@@ -1,7 +1,17 @@
-.env
+# Configs & Secrets
+*.env
+config.py
+token.pickle
+credentials.json
+rclone.conf
+accounts/
+
+# Sessions & Logs
+*.session*
+*.log
+
+# Python & Temp Files
 venv/
 __pycache__/
 *.pyc
 downloads/
-*.session
-*.session-journal
