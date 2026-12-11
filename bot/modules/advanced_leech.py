@@ -11,7 +11,6 @@ import time
 import uuid
 from pathlib import Path
 
-import qbittorrentapi
 import yt_dlp
 from wzgram import filters
 from wzgram.types import InlineKeyboardMarkup, InlineKeyboardButton
@@ -24,13 +23,11 @@ from bot.helper.media_utils import is_video, get_media_info, take_thumbnail, spl
 from bot.helper.utils import format_size, format_time, get_progress_bar
 from bot.helper.security import is_authorized, check_storage_and_limit
 from bot.modules.user_settings import THUMB_DIR
+from bot.helper.qbt_manager import QBT
 from bot.helper.status_ui import build_status_text, status_keyboard
 
 TASKS = {}
 PENDING_YTDL = {}
-QBT_PROCESS = None
-QBT_CLIENT = None
-QBT_LOCK = asyncio.Lock()
 
 
 def _buttons(gid):
@@ -80,82 +77,6 @@ def _target_chat(message, user_data):
     if str(ZxConfig.EL_CHANNEL).lstrip('-').isdigit():
         return int(ZxConfig.EL_CHANNEL)
     return message.chat.id
-
-
-async def _ensure_qbt():
-    """Start local qBittorrent-nox with a localhost-only WebUI."""
-    global QBT_PROCESS, QBT_CLIENT
-
-    async with QBT_LOCK:
-        if QBT_CLIENT:
-            try:
-                await asyncio.to_thread(QBT_CLIENT.app_version)
-                return QBT_CLIENT
-            except Exception:
-                QBT_CLIENT = None
-
-        # Stop a stale process before starting a fresh instance.
-        if QBT_PROCESS and QBT_PROCESS.returncode is None:
-            QBT_PROCESS.terminate()
-            try:
-                await asyncio.wait_for(QBT_PROCESS.wait(), timeout=5)
-            except asyncio.TimeoutError:
-                QBT_PROCESS.kill()
-                await QBT_PROCESS.wait()
-
-        # qBittorrent-nox reads its default Linux configuration from this path.
-        config_dir = Path.home() / ".config" / "qBittorrent"
-        config_dir.mkdir(parents=True, exist_ok=True)
-        config_file = config_dir / "qBittorrent.conf"
-        config_file.write_text(
-            "[LegalNotice]\n"
-            "Accepted=true\n"
-            "[Preferences]\n"
-            "WebUI\\Address=127.0.0.1\n"
-            "WebUI\\Port=8090\n"
-            "WebUI\\LocalHostAuth=false\n"
-            "WebUI\\CSRFProtection=false\n",
-            encoding="utf-8",
-        )
-
-        # Newer qBittorrent-nox builds do not accept --webui-port as a CLI flag.
-        # The port and authentication settings are read from qBittorrent.conf.
-        QBT_PROCESS = await asyncio.create_subprocess_exec(
-            "qbittorrent-nox",
-            "--confirm-legal-notice",
-        )
-
-        # LocalHostAuth=false permits unauthenticated requests from 127.0.0.1.
-        # Do not wait for or parse a temporary stdout password.
-        QBT_CLIENT = qbittorrentapi.Client(
-            host="127.0.0.1",
-            port=8090,
-            username="",
-            password="",
-            REQUESTS_ARGS={"timeout": 5},
-        )
-
-        deadline = time.monotonic() + 30
-        last_error = None
-        while time.monotonic() < deadline:
-            if QBT_PROCESS.returncode is not None:
-                QBT_CLIENT = None
-                raise RuntimeError(
-                    "qBittorrent-nox exited during startup "
-                    f"(exit code: {QBT_PROCESS.returncode})."
-                )
-            try:
-                await asyncio.to_thread(QBT_CLIENT.app_version)
-                return QBT_CLIENT
-            except Exception as exc:
-                last_error = exc
-                await asyncio.sleep(1)
-
-        QBT_CLIENT = None
-        raise RuntimeError(
-            "qBittorrent WebUI did not become available at "
-            f"http://127.0.0.1:8090 within 30 seconds: {last_error}"
-        )
 
 
 async def _upload_result(task, file_path, start_time, mode):
@@ -299,6 +220,15 @@ async def _run_ytdlp(task, url, quality, custom_name=None):
 
 
 async def _run_qbt(task, magnet_or_url, custom_name=None):
+    """Acquire the on-demand daemon, run the task, always release (auto-stops when idle)."""
+    client = await QBT.acquire()
+    try:
+        await _run_qbt_inner(task, client, magnet_or_url, custom_name)
+    finally:
+        await QBT.release()
+
+
+async def _run_qbt_inner(task, client, magnet_or_url, custom_name=None):
     gid = task["gid"]
     folder = task["folder"]
     os.makedirs(folder, exist_ok=True)
@@ -309,7 +239,6 @@ async def _run_qbt(task, magnet_or_url, custom_name=None):
         done_size="0 B", total_size="Unknown", speed="0 B", eta="Calculating",
         engine_name="qBittorrent",
     )
-    client = await _ensure_qbt()
     if task.get("cancelled"):
         raise asyncio.CancelledError
     before = {t.hash for t in await asyncio.to_thread(client.torrents_info)}
