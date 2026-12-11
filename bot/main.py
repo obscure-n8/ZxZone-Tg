@@ -10,7 +10,7 @@ from bot.core.zx_client import ZxClient
 from bot.modules.basic import load_basic_handlers
 from bot.modules.direct_leech import load_leech_handlers
 
-async def set_bot_commands():
+async def register_menu_commands():
     suffix = ZxConfig.CMD_SUFFIX
     commands = [
         BotCommand(f"start{suffix}", "Start ZxZone Engine"),
@@ -18,7 +18,7 @@ async def set_bot_commands():
         BotCommand(f"ping{suffix}", "Check server latency"),
         BotCommand(f"leech{suffix}", "Leech direct link to Telegram"),
     ]
-    await ZxClient.bot.set_my_commands(commands)
+    await ZxClient.bot.set_bot_commands(commands)
     LOGGER.info("Telegram Menu Commands updated!")
 
 async def main():
@@ -26,7 +26,7 @@ async def main():
     await ZxClient.start_clients()
     load_basic_handlers()
     load_leech_handlers()
-    await set_bot_commands()
+    await register_menu_commands()
     LOGGER.info("ZxZone Engine is fully operational!")
     await asyncio.Event().wait()
 
