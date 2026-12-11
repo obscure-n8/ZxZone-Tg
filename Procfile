@@ -1,1 +1,1 @@
-worker: python -m bot.main
+worker: python3 update.py && python3 -m bot.main
