@@ -12,6 +12,11 @@
 ![Platform](https://img.shields.io/badge/Platform-Telegram-26A5E4?style=for-the-badge&logo=telegram&logoColor=white)
 ![Deployment](https://img.shields.io/badge/Deploy-Docker-2496ED?style=for-the-badge&logo=docker&logoColor=white)
 
+<br>
+
+[![GitHub Stars](https://img.shields.io/github/stars/obscure-n8/ZxZone-Tg?style=for-the-badge&logo=github&label=Stars)](https://github.com/obscure-n8/ZxZone-Tg/stargazers)
+[![GitHub Forks](https://img.shields.io/github/forks/obscure-n8/ZxZone-Tg?style=for-the-badge&logo=github&label=Forks)](https://github.com/obscure-n8/ZxZone-Tg/network/members)
+
 </div>
 
 ---
