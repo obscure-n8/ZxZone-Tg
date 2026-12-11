@@ -69,9 +69,14 @@ def load_leech_handlers():
         gid = query.data.replace("zx_cancel_", "")
         if gid in ACTIVE_TASKS:
             ACTIVE_TASKS[gid]["cancelled"] = True
-            await query.answer(f"Cancelling task {gid}...", show_alert=False)
+            await query.answer(f"Cancelled task {gid}!", show_alert=False)
         else:
-            await query.answer("Task already finished or invalid!", show_alert=True)
+            await query.answer("Removed stale status message!", show_alert=False)
+
+        try:
+            await query.message.delete()
+        except Exception:
+            pass
 
     @bot.on_message(filters.regex(r"^/cancel_([a-zA-Z0-9]+)"))
     async def cancel_gid_cmd(_, message):
@@ -86,7 +91,7 @@ def load_leech_handlers():
             await message.reply_text(
                 "◈ <b>𝗭𝘅𝗭𝗼𝗻𝗲 𝗦𝘆𝘀𝘁𝗲𝗺 𝗡𝗼𝘁𝗶𝗰𝗲</b>\n"
                 "────────────────────────\n"
-                f"└ Invalid or expired GID: <code>{gid}</code>"
+                f"└ Task <code>{gid}</code> is already finished or stopped."
             )
 
     @bot.on_message(filters.command([f"leech{suffix}"]))
