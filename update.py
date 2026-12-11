@@ -21,8 +21,8 @@ def get_var(key, default=""):
         val = os.environ.get(key, default)
     return val
 
-# তোমার রিপোর লিংক ডিফল্ট হিসেবে দেওয়া হলো, চাইলে Config Vars থেকে SYNC_REPO_URL দিয়ে বদলাতে পারবে
-UPSTREAM_REPO = get_var("SYNC_REPO_URL", "https://github.com")
+# repo
+UPSTREAM_REPO = get_var("SYNC_REPO_URL", "https://github.com/obscure-n8/ZxZone-Tg")
 UPSTREAM_BRANCH = get_var("SYNC_BRANCH", "main")
 
 if UPSTREAM_REPO:
