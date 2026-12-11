@@ -38,18 +38,56 @@ def apply_user_affixes(name: str, user_data: dict) -> str:
     suffix = f" {raw_suffix}" if raw_suffix else ""
     return f"{prefix}{base}{suffix}{ext}".strip()
 
+def get_status_buttons(gid: str) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup([
+        [
+            InlineKeyboardButton("Refresh", callback_data=f"zx_refresh_{gid}"),
+            InlineKeyboardButton("Cancel", callback_data=f"zx_cancel_{gid}"),
+        ]
+    ])
+
 def load_leech_handlers():
     bot = ZxClient.bot
     suffix = ZxConfig.CMD_SUFFIX
 
+    @bot.on_callback_query(filters.regex(r"^zx_refresh_"))
+    async def refresh_callback(_, query):
+        gid = query.data.replace("zx_refresh_", "")
+        task = ACTIVE_TASKS.get(gid)
+        if not task:
+            return await query.answer("Task already finished or cancelled!", show_alert=True)
+        latest_text = task.get("last_text")
+        if latest_text:
+            try:
+                await query.message.edit_text(latest_text, reply_markup=get_status_buttons(gid))
+            except Exception:
+                pass
+        await query.answer("Status refreshed!")
+
     @bot.on_callback_query(filters.regex(r"^zx_cancel_"))
     async def cancel_callback(_, query):
-        task_id = query.data.replace("zx_cancel_", "")
-        if task_id in ACTIVE_TASKS:
-            ACTIVE_TASKS[task_id]["cancelled"] = True
-            await query.answer("Cancelling task...", show_alert=False)
+        gid = query.data.replace("zx_cancel_", "")
+        if gid in ACTIVE_TASKS:
+            ACTIVE_TASKS[gid]["cancelled"] = True
+            await query.answer(f"Cancelling task {gid}...", show_alert=False)
         else:
             await query.answer("Task already finished or invalid!", show_alert=True)
+
+    @bot.on_message(filters.regex(r"^/cancel_([a-zA-Z0-9]+)"))
+    async def cancel_gid_cmd(_, message):
+        gid = message.matches[0].group(1)
+        if gid in ACTIVE_TASKS:
+            ACTIVE_TASKS[gid]["cancelled"] = True
+            try:
+                await message.delete()
+            except Exception:
+                pass
+        else:
+            await message.reply_text(
+                "◈ <b>𝗭𝘅𝗭𝗼𝗻𝗲 𝗦𝘆𝘀𝘁𝗲𝗺 𝗡𝗼𝘁𝗶𝗰𝗲</b>\n"
+                "────────────────────────\n"
+                f"└ Invalid or expired GID: <code>{gid}</code>"
+            )
 
     @bot.on_message(filters.command([f"leech{suffix}"]))
     async def leech_cmd(_, message):
@@ -98,26 +136,26 @@ def load_leech_handlers():
                 "└ Invalid HTTP/HTTPS URL provided."
             )
 
-        task_id = uuid.uuid4().hex[:6]
-        ACTIVE_TASKS[task_id] = {"cancelled": False}
+        gid = f"zx{uuid.uuid4().hex[:6]}"
+        ACTIVE_TASKS[gid] = {"cancelled": False, "last_text": ""}
 
-        dl_dir = os.path.join("downloads", task_id)
+        dl_dir = os.path.join("downloads", gid)
         os.makedirs(dl_dir, exist_ok=True)
 
-        status_msg = await message.reply_text(
+        init_text = (
             "◈ <b>𝗭𝘅𝗭𝗼𝗻𝗲 𝗖𝗹𝗼𝘂𝗱 𝗘𝗻𝗴𝗶𝗻𝗲</b>\n"
             "────────────────────────\n"
             "┌ Status : Initializing Direct Link...\n"
-            f"└ User   : {user_mention}"
+            f"├ GID    : <code>{gid}</code>\n"
+            f"├ User   : {user_mention}\n"
+            f"└ Stop   : /cancel_{gid}"
         )
-
-        cancel_btn = InlineKeyboardMarkup(
-            [[InlineKeyboardButton("Cancel", callback_data=f"zx_cancel_{task_id}")]]
-        )
+        ACTIVE_TASKS[gid]["last_text"] = init_text
+        status_msg = await message.reply_text(init_text, reply_markup=get_status_buttons(gid))
 
         start_time = time.time()
         raw_url_name = unquote(url.split("/")[-1].split("?")[0])
-        file_name = sanitize_filename(custom_name or raw_url_name, f"zx_file_{task_id}")
+        file_name = sanitize_filename(custom_name or raw_url_name, f"zx_file_{gid}")
 
         try:
             async with aiohttp.ClientSession() as session:
@@ -144,7 +182,7 @@ def load_leech_handlers():
 
                     with open(file_path, "wb") as f:
                         async for chunk in resp.content.iter_chunked(1024 * 512):
-                            if ACTIVE_TASKS.get(task_id, {}).get("cancelled"):
+                            if ACTIVE_TASKS.get(gid, {}).get("cancelled"):
                                 raise asyncio.CancelledError("Stopped during Downloading")
 
                             f.write(chunk)
@@ -170,18 +208,20 @@ def load_leech_handlers():
                                     "├ Status  : Downloading\n"
                                     f"├ Size    : {format_size(downloaded)} / {format_size(total_size)}\n"
                                     f"├ Speed   : {format_size(speed)}/s | ETA: {format_time(eta)}\n"
-                                    f"└ User    : {user_mention}\n\n"
+                                    f"├ Engine  : Direct | User: {user_mention}\n"
+                                    f"└ Stop    : /cancel_{gid}\n\n"
                                     "────────────────────────\n"
                                     f"• CPU : {cpu}% | RAM : {ram}% | FREE : {free_disk}"
                                 )
+                                ACTIVE_TASKS[gid]["last_text"] = status_text
                                 try:
-                                    await status_msg.edit_text(status_text, reply_markup=cancel_btn)
+                                    await status_msg.edit_text(status_text, reply_markup=get_status_buttons(gid))
                                 except Exception:
                                     pass
                                 last_update = now
 
-            # Split handling (Safe 2000 MiB default or User Custom Split Size)
-            safe_bot_limit = 2097152000  # 2000 MiB safe limit for standard bots
+            # Split handling
+            safe_bot_limit = 2097152000
             max_allowed = ZxClient.MAX_SPLIT_SIZE if ZxClient.IS_PREMIUM_USER else safe_bot_limit
             user_split = user_data.get("split_size", ZxConfig.DEFAULT_SPLIT_SIZE)
             split_limit = min(user_split, max_allowed)
@@ -192,7 +232,6 @@ def load_leech_handlers():
 
             uploader_client = ZxClient.user if (ZxConfig.USER_TRANSMISSION and ZxClient.user) else ZxClient.bot
 
-            # Determine Target Chat (User Dest -> EL_CHANNEL -> Current Chat)
             user_dest = user_data.get("leech_dest", "Current Chat")
             if str(user_dest).lstrip("-").isdigit():
                 target_chat = int(user_dest)
@@ -212,7 +251,7 @@ def load_leech_handlers():
 
                 async def upload_progress(current, total):
                     nonlocal last_up_update
-                    if ACTIVE_TASKS.get(task_id, {}).get("cancelled"):
+                    if ACTIVE_TASKS.get(gid, {}).get("cancelled"):
                         raise Exception("Stopped during Uploading")
 
                     now = time.time()
@@ -231,10 +270,12 @@ def load_leech_handlers():
                             f"├ Status  : Uploading ({idx}/{total_parts})\n"
                             f"├ Size    : {format_size(current)} / {format_size(total)}\n"
                             f"├ Speed   : {format_size(speed)}/s | ETA: {format_time(eta)}\n"
-                            f"└ User    : {user_mention}"
+                            f"├ Engine  : Telegram | User: {user_mention}\n"
+                            f"└ Stop    : /cancel_{gid}"
                         )
+                        ACTIVE_TASKS[gid]["last_text"] = status_text
                         try:
-                            await status_msg.edit_text(status_text, reply_markup=cancel_btn)
+                            await status_msg.edit_text(status_text, reply_markup=get_status_buttons(gid))
                         except Exception:
                             pass
                         last_up_update = now
@@ -277,15 +318,20 @@ def load_leech_handlers():
 
         except Exception as e:
             err_str = str(e)
-            if ACTIVE_TASKS.get(task_id, {}).get("cancelled") or "Stopped" in err_str:
+            if ACTIVE_TASKS.get(gid, {}).get("cancelled") or "Stopped" in err_str:
+                try:
+                    await status_msg.delete()
+                except Exception:
+                    pass
                 cancel_text = (
                     "◈ <b>𝗭𝘅𝗭𝗼𝗻𝗲 𝗧𝗮𝘀𝗸 𝗖𝗮𝗻𝗰𝗲𝗹𝗹𝗲𝗱</b>\n"
                     "────────────────────────\n"
                     f"┌ Name   : <code>{file_name}</code>\n"
-                    "├ Stage  : Stopped by User\n"
+                    f"├ GID    : <code>{gid}</code>\n"
+                    "├ Stage  : Removed from Status\n"
                     f"└ User   : {user_mention}"
                 )
-                await status_msg.edit_text(cancel_text)
+                await message.reply_text(cancel_text)
             else:
                 LOGGER.error(f"Leech Error: {err_str}")
                 fail_text = (
@@ -299,6 +345,6 @@ def load_leech_handlers():
                 await status_msg.edit_text(fail_text)
 
         finally:
-            ACTIVE_TASKS.pop(task_id, None)
+            ACTIVE_TASKS.pop(gid, None)
             if os.path.exists(dl_dir):
                 shutil.rmtree(dl_dir, ignore_errors=True)
