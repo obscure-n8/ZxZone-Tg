@@ -1,0 +1,11 @@
+wzgram
+uvloop
+aiohttp
+aiofiles
+motor
+dnspython
+python-dotenv
+psutil
+Pillow
+yt-dlp
+requests
