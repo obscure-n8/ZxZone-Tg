@@ -210,7 +210,7 @@ def load_leech_handlers():
                 up_start = time.time()
                 last_up_update = time.time()
 
-            async def upload_progress(current, total):
+                async def upload_progress(current, total):
                     nonlocal last_up_update
                     if ACTIVE_TASKS.get(task_id, {}).get("cancelled"):
                         raise Exception("Stopped during Uploading")
