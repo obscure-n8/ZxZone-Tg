@@ -1,7 +1,9 @@
 import os
+import re
 import time
 import uuid
 import shutil
+import asyncio
 import aiohttp
 import psutil
 from urllib.parse import unquote
@@ -13,6 +15,15 @@ from bot.core.zx_client import ZxClient
 from bot.helper.utils import format_size, format_time, get_progress_bar
 
 ACTIVE_TASKS = {}
+
+def sanitize_filename(name: str, fallback: str) -> str:
+    name = re.sub(r'[\\/*?:"<>|]', "_", name).strip()
+    if not name:
+        return fallback
+    if len(name) > 100:
+        base, ext = os.path.splitext(name)
+        name = base[:90] + ext[:10]
+    return name
 
 def load_leech_handlers():
     bot = ZxClient.bot
@@ -62,7 +73,8 @@ def load_leech_handlers():
 
         start_time = time.time()
         file_path = None
-        file_name = unquote(url.split("/")[-1].split("?")[0]) or f"zx_file_{task_id}"
+        raw_url_name = unquote(url.split("/")[-1].split("?")[0])
+        file_name = sanitize_filename(raw_url_name, f"zx_file_{task_id}")
 
         try:
             # 1. Downloading Stage
@@ -70,6 +82,12 @@ def load_leech_handlers():
                 async with session.get(url) as resp:
                     if resp.status != 200:
                         raise Exception(f"HTTP Error {resp.status}")
+
+                    cd = resp.headers.get("Content-Disposition", "")
+                    if "filename=" in cd:
+                        match = re.findall(r'filename\*?=(?:UTF-8\'\')?["\']?([^"\';]+)', cd, flags=re.IGNORECASE)
+                        if match:
+                            file_name = sanitize_filename(unquote(match[0]), file_name)
 
                     total_size = int(resp.headers.get("Content-Length", 0))
                     file_path = os.path.join(dl_dir, file_name)
