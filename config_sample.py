@@ -1,3 +1,7 @@
+# Remove or comment out the block below after configuring your variables
+if True:
+    raise SystemExit("Config Error: Please set up 'config.py' properly before starting the bot.")
+
 # Core Credentials
 API_ID = 0
 API_HASH = ""
@@ -20,12 +24,15 @@ SERVICE_ACCOUNT_MODE = False
 RCLONE_DEST = ""
 RCLONE_ARGS = ""
 
+# System & Storage Protection
+MIN_FREE_DISK_GB = 5 # Pause tasks if free space drops below this (GB)
+
 # Leech & Media Customization
 BOT_PM = True
 EL_CHANNEL = ""
 USER_TRANSMISSION = False
 UPLOAD_AS_MEDIA = True
-DEFAULT_SPLIT_SIZE = 2147483648
+DEFAULT_SPLIT_SIZE = 2097152000 # 2000 MiB safe limit for standard Telegram bots
 EQUAL_PARTS = False
 ALBUM_MODE = False
 FILE_PREFIX = ""
@@ -76,7 +83,7 @@ SYNC_BRANCH = "main"
 # Access Gate & Monetization
 FORCE_SUB_CHANNEL = ""
 VERIFY_TOKEN_ENABLED = False
-TOKEN_EXPIRY_HOURS = 0 # Time in hours (e.g., 12, 24) | 0 to disable 
+TOKEN_EXPIRY_HOURS = 0 # Time in hours (e.g., 12, 24) | 0 to disable
 SHORTENER_DOMAIN = ""
 SHORTENER_API_KEY = ""
 
@@ -84,7 +91,7 @@ SHORTENER_API_KEY = ""
 BOT_LOG_CHANNEL = ""
 USER_ACTIVITY_LOGS = False
 STATUS_REFRESH_SEC = 5
-AUTO_CLEAN_MSG_SEC = 0 # Time In Seconds (e.g., 60, 120 | 0 to disable
+AUTO_CLEAN_MSG_SEC = 0 # Time in seconds (e.g., 60, 120) | 0 to disable
 
 # Automated Feeds & Search
 RSS_INTERVAL_SEC = 600
@@ -93,7 +100,7 @@ TORRENT_SEARCH_API = ""
 MAX_SEARCH_RESULTS = 10
 
 # Custom UI & Branding
-BOT_HEADER_TEXT = ""
+BOT_HEADER_TEXT = "ZxZone Cloud Engine"
 BOT_FOOTER_TEXT = ""
 CUSTOM_START_PIC = ""
 SUPPORT_GROUP_URL = ""
@@ -104,15 +111,6 @@ JD_ACCOUNT_EMAIL = ""
 JD_ACCOUNT_PASS = ""
 MEGA_EMAIL = ""
 MEGA_PASSWORD = ""
-
-# Mirror & Leech 
-LEECH_FILENAME_PREFIX = ""
-LEECH_FILENAME_SUFFIX = ""
-LEECH_FILENAME_CAPTION = ""
-LEECH_FILENAME_REMNAME = ""
-MIRROR_FILENAME_PREFIX = ""
-MIRROR_FILENAME_SUFFIX = ""
-MIRROR_FILENAME_REMNAME = ""
 
 # Feature Toggles & Restrictions
 DISABLE_TORRENTS = False
@@ -125,9 +123,3 @@ DISABLE_BULK_TASKS = False
 DISABLE_SEEDING = False
 DISABLE_DRIVE_LINK = False
 DISABLE_INDEX_LINK = False
-
-
-
-
-
-
