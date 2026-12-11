@@ -2,6 +2,7 @@ import os
 import json
 import math
 import asyncio
+import subprocess
 from bot import LOGGER
 
 VIDEO_EXTS = (".mp4", ".mkv", ".avi", ".mov", ".webm", ".flv", ".wmv", ".m4v")
@@ -79,3 +80,62 @@ async def split_file(file_path: str, max_size: int, equal_splits: bool = False) 
 
     os.remove(file_path)
     return part_paths
+
+
+async def split_video_media(file_path: str, max_size: int) -> list[str]:
+    """Create independently playable video segments with stream-copy (no re-encode).
+
+    Unlike byte splitting, each output is a valid media container. Segment duration
+    is estimated from the source bitrate and each resulting part is size-checked.
+    """
+    total_size = os.path.getsize(file_path)
+    if total_size <= max_size:
+        return [file_path]
+
+    duration, _, _ = await get_media_info(file_path)
+    if duration <= 0:
+        raise RuntimeError("Cannot split this video as playable media: duration could not be detected.")
+
+    probe = await asyncio.create_subprocess_exec(
+        "ffprobe", "-v", "error", "-show_entries", "format=bit_rate",
+        "-of", "default=noprint_wrappers=1:nokey=1", file_path,
+        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE
+    )
+    out, _ = await probe.communicate()
+    try:
+        bitrate = int(out.decode().strip())
+    except (ValueError, TypeError):
+        bitrate = int((total_size * 8) / max(duration, 1))
+
+    # Leave headroom for variable bitrate and keyframe-aligned segment boundaries.
+    segment_seconds = max(10, int((max_size * 8 * 0.78) / max(bitrate, 1)))
+    root, _source_ext = os.path.splitext(file_path)
+    # Matroska is a safe container for stream-copy segments from common video sources.
+    ext = ".mkv"
+    output_pattern = f"{root}.media-part%03d{ext}"
+
+    proc = await asyncio.create_subprocess_exec(
+        "ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-i", file_path,
+        "-map", "0", "-c", "copy", "-f", "segment",
+        "-segment_time", str(segment_seconds), "-reset_timestamps", "1",
+        "-segment_format", "matroska",
+        output_pattern, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE
+    )
+    _, stderr = await proc.communicate()
+    if proc.returncode != 0:
+        raise RuntimeError(f"Playable media splitting failed: {stderr.decode(errors='ignore')[-500:]}")
+
+    parts = sorted(
+        os.path.join(os.path.dirname(file_path), name)
+        for name in os.listdir(os.path.dirname(file_path))
+        if name.startswith(os.path.basename(root) + ".media-part") and name.endswith(ext)
+    )
+    if len(parts) < 2:
+        raise RuntimeError("Media splitter did not create multiple playable parts.")
+
+    oversized = [part for part in parts if os.path.getsize(part) > max_size]
+    if oversized:
+        raise RuntimeError("A media segment exceeded the Telegram upload limit. Reduce the configured split size and retry.")
+
+    os.remove(file_path)
+    return parts
