@@ -15,10 +15,25 @@ from bot.core.db_manager import DbManager
 from bot.core.zx_client import ZxClient
 from bot.helper.utils import format_size, format_time, get_progress_bar
 from bot.helper.security import is_authorized, check_storage_and_limit
-from bot.helper.media_utils import is_video, get_media_info, take_thumbnail, split_file
+from bot.helper.media_utils import is_video, is_audio, get_media_info, take_thumbnail, split_file, split_video_media
 from bot.modules.user_settings import THUMB_DIR
 
 ACTIVE_TASKS = {}
+
+async def _auto_refresh_status(gid: str, status_msg):
+    """Refresh the visible status every 10 seconds, even between progress hooks."""
+    while gid in ACTIVE_TASKS:
+        await asyncio.sleep(10)
+        task = ACTIVE_TASKS.get(gid)
+        if not task or task.get("cancelled"):
+            return
+        text = task.get("last_text")
+        if text:
+            try:
+                await status_msg.edit_text(text, reply_markup=get_status_buttons(gid))
+            except Exception:
+                pass
+
 
 def sanitize_filename(name: str, fallback: str) -> str:
     name = re.sub(r'[\\/*?:"<>|]', "_", name).strip()
@@ -67,11 +82,15 @@ def load_leech_handlers():
     @bot.on_callback_query(filters.regex(r"^zx_cancel_"))
     async def cancel_callback(_, query):
         gid = query.data.replace("zx_cancel_", "")
-        if gid in ACTIVE_TASKS:
-            ACTIVE_TASKS[gid]["cancelled"] = True
-            await query.answer(f"Cancelled task {gid}!", show_alert=False)
+        task = ACTIVE_TASKS.get(gid)
+        if task:
+            task["cancelled"] = True
+            runner = task.get("runner")
+            if runner and runner is not asyncio.current_task():
+                runner.cancel()
+            await query.answer(f"Cancelling task {gid}...", show_alert=False)
         else:
-            await query.answer("Removed stale status message!", show_alert=False)
+            await query.answer("Task already finished or stopped!", show_alert=False)
 
         try:
             await query.message.delete()
@@ -83,6 +102,9 @@ def load_leech_handlers():
         gid = message.matches[0].group(1)
         if gid in ACTIVE_TASKS:
             ACTIVE_TASKS[gid]["cancelled"] = True
+            runner = ACTIVE_TASKS[gid].get("runner")
+            if runner and runner is not asyncio.current_task():
+                runner.cancel()
             try:
                 await message.delete()
             except Exception:
@@ -142,7 +164,7 @@ def load_leech_handlers():
             )
 
         gid = f"zx{uuid.uuid4().hex[:6]}"
-        ACTIVE_TASKS[gid] = {"cancelled": False, "last_text": ""}
+        ACTIVE_TASKS[gid] = {"cancelled": False, "last_text": "", "runner": asyncio.current_task()}
 
         dl_dir = os.path.join("downloads", gid)
         os.makedirs(dl_dir, exist_ok=True)
@@ -158,6 +180,7 @@ def load_leech_handlers():
         ACTIVE_TASKS[gid]["last_text"] = init_text
         status_msg = await message.reply_text(init_text, reply_markup=get_status_buttons(gid))
 
+        auto_refresh_task = asyncio.create_task(_auto_refresh_status(gid, status_msg))
         start_time = time.time()
         raw_url_name = unquote(url.split("/")[-1].split("?")[0])
         file_name = sanitize_filename(custom_name or raw_url_name, f"zx_file_{gid}")
@@ -232,7 +255,19 @@ def load_leech_handlers():
             split_limit = min(user_split, max_allowed)
             equal_splits = user_data.get("equal_splits", ZxConfig.EQUAL_PARTS)
 
-            files_to_upload = await split_file(file_path, split_limit, equal_splits)
+            as_media = user_data.get("upload_as_media", ZxConfig.UPLOAD_AS_MEDIA)
+            if as_media and is_video(file_path) and os.path.getsize(file_path) > split_limit:
+                ACTIVE_TASKS[gid]["last_text"] = (
+                    f"◈ <b>{ZxConfig.BOT_HEADER_TEXT}</b>\n"
+                    "────────────────────────\n"
+                    f"┌ <code>{file_name}</code>\n"
+                    "├ Status : Preparing playable media parts\n"
+                    f"└ GID : <code>{gid}</code>"
+                )
+                await status_msg.edit_text(ACTIVE_TASKS[gid]["last_text"], reply_markup=get_status_buttons(gid))
+                files_to_upload = await split_video_media(file_path, split_limit)
+            else:
+                files_to_upload = await split_file(file_path, split_limit, equal_splits)
             total_parts = len(files_to_upload)
 
             uploader_client = ZxClient.user if (ZxConfig.USER_TRANSMISSION and ZxClient.user) else ZxClient.bot
@@ -245,7 +280,6 @@ def load_leech_handlers():
             else:
                 target_chat = message.chat.id
 
-            as_media = user_data.get("upload_as_media", ZxConfig.UPLOAD_AS_MEDIA)
             user_thumb_file = os.path.join(THUMB_DIR, f"{uid}.jpg")
             custom_thumb = user_thumb_file if os.path.exists(user_thumb_file) else None
 
@@ -296,7 +330,7 @@ def load_leech_handlers():
                     f"└ User  : {user_mention}"
                 )
 
-                if as_media and is_video(part_path) and total_parts == 1:
+                if as_media and is_video(part_path):
                     dur, w, h = await get_media_info(part_path)
                     thumb = custom_thumb or await take_thumbnail(part_path, dl_dir, dur)
                     await uploader_client.send_video(
@@ -310,6 +344,14 @@ def load_leech_handlers():
                         supports_streaming=True,
                         progress=upload_progress,
                     )
+                elif as_media and is_audio(part_path):
+                    await uploader_client.send_audio(
+                        chat_id=target_chat,
+                        audio=part_path,
+                        caption=caption,
+                        thumb=custom_thumb,
+                        progress=upload_progress,
+                    )
                 else:
                     await uploader_client.send_document(
                         chat_id=target_chat,
@@ -321,6 +363,23 @@ def load_leech_handlers():
 
             await status_msg.delete()
 
+        except asyncio.CancelledError:
+            try:
+                await status_msg.delete()
+            except Exception:
+                pass
+            cancel_text = (
+                "◈ <b>𝗭𝘅𝗭𝗼𝗻𝗲 𝗧𝗮𝘀𝗸 𝗖𝗮𝗻𝗰𝗲𝗹𝗹𝗲𝗱</b>\n"
+                "────────────────────────\n"
+                f"┌ Name : <code>{file_name}</code>\n"
+                f"├ GID : <code>{gid}</code>\n"
+                "├ Stage : Removed from Status\n"
+                f"└ User : {user_mention}"
+            )
+            try:
+                await message.reply_text(cancel_text)
+            except Exception:
+                pass
         except Exception as e:
             err_str = str(e)
             if ACTIVE_TASKS.get(gid, {}).get("cancelled") or "Stopped" in err_str:
@@ -350,6 +409,8 @@ def load_leech_handlers():
                 await status_msg.edit_text(fail_text)
 
         finally:
+            if 'auto_refresh_task' in locals():
+                auto_refresh_task.cancel()
             ACTIVE_TASKS.pop(gid, None)
             if os.path.exists(dl_dir):
                 shutil.rmtree(dl_dir, ignore_errors=True)
