@@ -389,6 +389,8 @@ def load_leech_handlers():
             upload_source = message.reply_to_message or message
             upload_reply_id = await make_upload_reply_anchor(upload_source, uploader_client, target_chat)
             uploaded_size = 0
+            overall_upload_total = os.path.getsize(file_path)
+            overall_upload_name = os.path.basename(file_path)
 
             user_thumb_file = os.path.join(THUMB_DIR, f"{uid}.jpg")
             custom_thumb = user_thumb_file if os.path.exists(user_thumb_file) else None
@@ -407,19 +409,19 @@ def load_leech_handlers():
                     if now - last_up_update >= ZxConfig.STATUS_REFRESH_SEC:
                         elapsed = now - up_start
                         speed = current / elapsed if elapsed > 0 else 0
-                        pct = (current / total * 100) if total > 0 else 0
-                        eta = ((total - current) / speed) if speed > 0 else 0
-                        bar = get_progress_bar(pct)
+                        overall_done = min(overall_upload_total, uploaded_size + current)
+                        pct = (overall_done / overall_upload_total * 100) if overall_upload_total > 0 else 0
+                        eta = ((overall_upload_total - overall_done) / speed) if speed > 0 else 0
 
                         status_text = build_status_text(
-                            file_name=part_name, pct=pct, stage_status="Uploading",
-                            done_size=format_size(current), total_size=format_size(total),
+                            file_name=overall_upload_name, pct=pct, stage_status="Uploading",
+                            done_size=format_size(overall_done), total_size=format_size(overall_upload_total),
                             speed=format_size(speed), eta=format_time(eta), engine_name="Telegram",
                             user_mention=user_mention, gid=gid,
                         )
                         ACTIVE_TASKS[gid].update(
-                            file_name=part_name, pct=pct, stage="Uploading",
-                            done_size=format_size(current), total_size=format_size(total),
+                            file_name=overall_upload_name, pct=pct, stage="Uploading",
+                            done_size=format_size(overall_done), total_size=format_size(overall_upload_total),
                             speed=format_size(speed), eta=format_time(eta), last_text=status_text,
                         )
                         try:
