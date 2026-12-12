@@ -136,6 +136,9 @@ async def _upload_result(task, file_path, start_time, mode):
     custom_thumb = thumb_file if os.path.exists(thumb_file) else None
     task.setdefault("uploaded_size", 0)
     task.setdefault("uploaded_names", [])
+    # Keep one overall byte counter across all split parts of this source file.
+    uploaded_before_file = 0
+    overall_total = int(source_size)
     for idx, part in enumerate(parts, 1):
         if task.get("cancelled"):
             raise asyncio.CancelledError
@@ -152,12 +155,14 @@ async def _upload_result(task, file_path, start_time, mode):
                 elapsed = max(0.01, now - last_progress[0])
                 speed = max(0, current - last_progress[1]) / elapsed
                 last_progress[:] = [now, current]
-                pct = current * 100 / total if total else 0
+                overall_done = min(overall_total, uploaded_before_file + current)
+                pct = overall_done * 100 / overall_total if overall_total else 0
+                remaining = max(0, overall_total - overall_done)
                 await _status(
-                    task, file_name=part_name, pct=pct,
+                    task, file_name=os.path.basename(file_path), pct=pct,
                     stage_status="Uploading",
-                    done_size=format_size(current), total_size=format_size(total),
-                    speed=format_size(speed), eta=format_time((total-current)/speed if speed else 0),
+                    done_size=format_size(overall_done), total_size=format_size(overall_total),
+                    speed=format_size(speed), eta=format_time(remaining / speed if speed else 0),
                     engine_name="Telegram",
                 )
         if as_media and is_video(part):
