@@ -99,7 +99,7 @@ Only the configured owner can use these management commands.
 
 ZxZone reads configuration from `config.py` when present, otherwise it falls back to environment variables.
 
-A sample configuration template is included as `config_sample.py`.
+Sample templates are included as `config_sample.py` (for `config.py`) and `.env.example` (for environment variables). Values in `config.py` take priority over environment variables. Docker builds exclude `config.py`, so configure containers with environment variables.
 
 ### Required values
 
@@ -166,20 +166,157 @@ Or use the included startup script on Linux:
 bash start.sh
 ```
 
-## Docker Deployment
+## Deployment
 
-The repository includes a `Dockerfile`.
+| Platform | Configuration | Start method |
+|---|---|---|
+| [VPS](#vps-deployment-docker-compose) | `.env` | Docker Compose |
+| [Google Colab](#google-colab-deployment) | Colab Secrets | `python3 -m bot.main` |
+| [Heroku](#heroku-deployment) | Config Vars | `heroku.yml` |
+
+Run only one instance per bot token at a time.
+
+## VPS Deployment (Docker Compose)
+
+### 1. Install Docker
+
+For Ubuntu or Debian, run as root (or prefix with `sudo`):
+
+```bash
+apt-get update && apt-get install -y git curl nano
+curl -fsSL https://get.docker.com | sh
+docker compose version
+```
+
+### 2. Get the source and configure
+
+```bash
+git clone YOUR_REPOSITORY_URL zxzone
+cd zxzone
+cp .env.example .env
+chmod 600 .env
+nano .env
+```
+
+Fill in at least `API_ID`, `API_HASH`, `BOT_TOKEN` and `OWNER_ID`. Set `MONGO_URI` if settings should survive restarts.
+
+### 3. Build and start
+
+```bash
+docker compose up -d --build
+```
+
+### Everyday commands
+
+| Task | Command |
+|---|---|
+| Status | `docker compose ps` |
+| Live console logs | `docker compose logs -f --tail=100 zxzone` |
+| Bot log file | `tail -f data/logs/zxzone.log` |
+| Restart | `docker compose restart zxzone` |
+| Apply `.env` changes | `docker compose up -d` |
+| Stop | `docker compose stop` |
+| Start again | `docker compose start` |
+| Remove the container (keeps `data/`) | `docker compose down` |
+
+`docker compose restart` does not reload `.env`.
+
+### Update the bot
+
+```bash
+git pull
+docker compose up -d --build
+```
+
+Compose does not run `update.py`, so the code changes only when you pull and rebuild. To refresh the base image and system packages as well, run `docker compose build --pull --no-cache` before `docker compose up -d`.
+
+### Persistent data
+
+| Host path | Contents |
+|---|---|
+| `data/downloads/` | Working files for tasks |
+| `data/logs/` | `zxzone.log` |
+| `data/thumbnails/` | Custom user thumbnails |
+| `data/user_files/` | Uploaded `Cookies.txt` and `Token.pickle` files |
+
+Back up `.env` and `data/` privately. Tasks do not resume after a restart, and an interrupted task can leave files behind. To clear them:
+
+```bash
+docker compose stop
+rm -rf data/downloads/*
+docker compose start
+```
+
+No ports are published. The qBittorrent WebUI listens only on `127.0.0.1` inside the container, and the bot starts and stops it as needed (`QBT_BINARY=zx_worker` is set by the image).
+
+## Google Colab Deployment
+
+> **Restriction:** Google's [Colab FAQ](https://research.google.com/colaboratory/faq.html) disallows torrents, peer-to-peer file sharing, file hosting and media serving on managed runtimes. Keep torrents disabled there, and check that your use of the bot is permitted. A VPS is the better choice for continuous use. Colab runtimes are temporary.
+
+Add `API_ID`, `API_HASH`, `BOT_TOKEN`, `OWNER_ID` and (optionally) `MONGO_URI` in the Colab **Secrets** panel and enable notebook access for each. Then run these cells.
+
+```python
+!git clone YOUR_REPOSITORY_URL zxzone
+%cd zxzone
+!apt-get -qq update && apt-get -qq install -y ffmpeg mediainfo libmagic1 p7zip-full aria2
+!pip install -q -r requirements.txt
+```
+
+```python
+import os
+from google.colab import userdata
+
+for key in ("API_ID", "API_HASH", "BOT_TOKEN", "OWNER_ID"):
+    os.environ[key] = userdata.get(key)
+try:
+    os.environ["MONGO_URI"] = userdata.get("MONGO_URI")
+except userdata.SecretNotFoundError:
+    pass
+os.environ["DISABLE_TORRENTS"] = "true"
+```
+
+```python
+!python3 -m bot.main
+```
+
+Stop the cell to stop the bot. To update, run `!git pull` inside the project folder and start the last cell again. A setting saved in MongoDB through `/bsetting` overrides the environment value, so make sure torrents are not switched back on there.
+
+## Heroku Deployment
+
+Heroku builds the `Dockerfile` using `heroku.yml`. Review Heroku's Acceptable Use Policy for the features you enable.
+
+> **Auto-sync:** The Heroku start command runs `update.py`, which replaces the running code with `SYNC_REPO_URL` / `SYNC_BRANCH`. If `SYNC_REPO_URL` is not set, it pulls `https://github.com/obscure-n8/ZxZone-Tg`, which can overwrite your own changes. Set it to your own repository.
+
+```bash
+heroku login
+git clone YOUR_REPOSITORY_URL zxzone
+cd zxzone
+heroku create YOUR_APP_NAME
+heroku stack:set container -a YOUR_APP_NAME
+heroku config:set -a YOUR_APP_NAME \
+  API_ID=... API_HASH=... BOT_TOKEN=... OWNER_ID=... MONGO_URI='...' \
+  SYNC_REPO_URL=YOUR_PUBLIC_REPOSITORY_URL SYNC_BRANCH=main
+git push heroku main
+heroku ps:scale worker=1 -a YOUR_APP_NAME
+```
+
+| Task | Command |
+|---|---|
+| Logs | `heroku logs --tail -a YOUR_APP_NAME` |
+| Restart | `heroku ps:restart -a YOUR_APP_NAME` |
+| Stop | `heroku ps:scale worker=0 -a YOUR_APP_NAME` |
+| Update | `git pull && git push heroku main` |
+
+The Heroku filesystem is temporary: downloads, thumbnails, uploaded user files and logs are lost when the dyno restarts.
+
+## Plain Docker (without Compose)
 
 ```bash
 docker build -t zxzone .
-docker run -d \
-  --name zxzone \
-  --restart unless-stopped \
-  --env-file .env \
-  zxzone
+docker run -d --name zxzone --init --restart unless-stopped --env-file .env zxzone
 ```
 
-Provide the required environment variables through a protected `.env` file or your hosting platform's secret manager. Do not publish that file.
+This form has no persistent volumes. Write values in `.env` without quotes when using `docker run`.
 
 ## Project Structure
 
@@ -190,6 +327,9 @@ ZxZone-Tg-main/
 │   ├── helper/
 │   ├── modules/
 ├── config_sample.py
+├── .env.example
+├── .dockerignore
+├── docker-compose.yml
 ├── requirements.txt
 ├── Dockerfile
 ├── start.sh
@@ -207,7 +347,7 @@ ZxZone-Tg-main/
 - **An integration is unavailable:** Verify its configuration, credentials, and required system dependency.
 - **Docker build fails:** Review the package installation output and confirm that the build has access to the required package sources.
 
-The bot writes runtime output to `zxzone.log` and the process console.
+The bot writes runtime output to `zxzone.log` (`data/logs/zxzone.log` with Docker Compose) and the process console.
 
 ## Security Notes
 
