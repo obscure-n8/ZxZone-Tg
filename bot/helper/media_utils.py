@@ -51,7 +51,7 @@ async def take_thumbnail(video_path: str, out_dir: str, duration: int) -> str | 
     await proc.communicate()
     return thumb_path if os.path.exists(thumb_path) else None
 
-async def split_file(file_path: str, max_size: int, equal_splits: bool = False) -> list[str]:
+async def split_file(file_path: str, max_size: int, equal_splits: bool = False, progress_callback=None) -> list[str]:
     """Splits files larger than max_size into uploadable parts."""
     total_size = os.path.getsize(file_path)
     if total_size <= max_size:
@@ -76,13 +76,17 @@ async def split_file(file_path: str, max_size: int, equal_splits: bool = False) 
                         break
                     dst.write(buf)
                     written += len(buf)
+                    if progress_callback:
+                        result = progress_callback(sum(os.path.getsize(x) for x in part_paths) + written, total_size)
+                        if asyncio.iscoroutine(result):
+                            await result
             part_paths.append(part_name)
 
     os.remove(file_path)
     return part_paths
 
 
-async def split_video_media(file_path: str, max_size: int) -> list[str]:
+async def split_video_media(file_path: str, max_size: int, progress_callback=None) -> list[str]:
     """Create independently playable video segments with stream-copy (no re-encode).
 
     Unlike byte splitting, each output is a valid media container. Segment duration
@@ -118,10 +122,25 @@ async def split_video_media(file_path: str, max_size: int) -> list[str]:
         "ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-i", file_path,
         "-map", "0", "-c", "copy", "-f", "segment",
         "-segment_time", str(segment_seconds), "-reset_timestamps", "1",
-        "-segment_format", "matroska",
+        "-segment_format", "matroska", "-progress", "pipe:1", "-nostats",
         output_pattern, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE
     )
-    _, stderr = await proc.communicate()
+    stderr_task = asyncio.create_task(proc.stderr.read())
+    while True:
+        line = await proc.stdout.readline()
+        if not line:
+            break
+        if progress_callback and line.startswith(b"out_time_ms="):
+            try:
+                elapsed_us = int(line.split(b"=", 1)[1].strip())
+                done = min(total_size, int(total_size * (elapsed_us / 1_000_000) / max(duration, 1)))
+                result = progress_callback(done, total_size)
+                if asyncio.iscoroutine(result):
+                    await result
+            except (ValueError, ZeroDivisionError):
+                pass
+    await proc.wait()
+    stderr = await stderr_task
     if proc.returncode != 0:
         raise RuntimeError(f"Playable media splitting failed: {stderr.decode(errors='ignore')[-500:]}")
 
