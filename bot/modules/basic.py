@@ -42,9 +42,11 @@ def load_basic_handlers():
             "────────────────────────\n"
             f"┌ /start{suffix} : Check bot status\n"
             f"├ /ping{suffix}  : Check server latency\n"
-            f"├ /leech{suffix} : Leech direct HTTP link\n"
-            f"├ /ytdlleech{suffix} : Leech M3U8/video with quality selection\n"
-            f"└ /qbleech{suffix} : Leech torrent/magnet via qBittorrent"
+            f"├ /leech{suffix} (/l) : Leech direct HTTP or replied Telegram file\n"
+            f"├ /ytdlleech{suffix} (/yt) : Leech video with quality selection\n"
+            f"├ /qbleech{suffix} (/ql) : Leech torrent/magnet via qBittorrent\n"
+            f"├ /usetting{suffix} (/us) : User settings\n"
+            f"└ /bsetting{suffix} (/bs) : Owner settings"
         )
         await message.reply_text(text)
 
