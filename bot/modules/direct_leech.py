@@ -18,6 +18,7 @@ from bot.helper.security import is_authorized, check_storage_and_limit
 from bot.helper.media_utils import is_video, is_audio, get_media_info, take_thumbnail, split_file, split_video_media
 from bot.modules.user_settings import THUMB_DIR
 from bot.helper.status_ui import build_status_text
+from bot.helper.upload_utils import make_upload_reply_anchor, send_task_completed, safe_name, send_with_optional_reply
 from bot.helper.qbt_manager import QBT
 
 ACTIVE_TASKS = {}
@@ -168,7 +169,7 @@ def load_leech_handlers():
                 f"└ Task <code>{gid}</code> is already finished or stopped."
             )
 
-    @bot.on_message(filters.command([f"leech{suffix}"]))
+    @bot.on_message(filters.command([f"leech{suffix}", "l"]))
     async def leech_cmd(_, message):
         if not is_authorized(message):
             return await message.reply_text(
@@ -190,6 +191,19 @@ def load_leech_handlers():
         user_data = DbManager.get_user_data(uid)
 
         raw_text = message.text.split(maxsplit=1)
+        reply_source = message.reply_to_message
+        telegram_source = None
+        if len(raw_text) < 2 and reply_source:
+            reply_body = reply_source.text or reply_source.caption or ""
+            url_match = re.search(r"https?://\S+", reply_body)
+            if url_match:
+                raw_text = [message.text, url_match.group(0).rstrip(")]>.,")]
+            elif any(getattr(reply_source, key, None) for key in ("document", "video", "audio", "animation")):
+                telegram_source = reply_source
+                media = reply_source.document or reply_source.video or reply_source.audio or reply_source.animation
+                suggested = getattr(media, "file_name", None) or getattr(media, "file_unique_id", None) or f"telegram_file_{message.id}"
+                file_name = sanitize_filename(suggested, f"zx_file_{message.id}")
+                raw_text = [message.text, "telegram-file"]
         if len(raw_text) < 2:
             return await message.reply_text(
                 "◈ <b>𝗭𝘅𝗭𝗼𝗻𝗲 𝗦𝘆𝘀𝘁𝗲𝗺 𝗡𝗼𝘁𝗶𝗰𝗲</b>\n"
@@ -208,7 +222,7 @@ def load_leech_handlers():
         else:
             url = cmd_body
 
-        if not url.startswith(("http://", "https://")):
+        if not telegram_source and not url.startswith(("http://", "https://")):
             return await message.reply_text(
                 "◈ <b>𝗭𝘅𝗭𝗼𝗻𝗲 𝗦𝘆𝘀𝘁𝗲𝗺 𝗡𝗼𝘁𝗶𝗰𝗲</b>\n"
                 "────────────────────────\n"
@@ -217,7 +231,10 @@ def load_leech_handlers():
 
         gid = f"zx{uuid.uuid4().hex[:6]}"
         raw_url_name = unquote(url.split("/")[-1].split("?")[0])
-        file_name = sanitize_filename(custom_name or raw_url_name, f"zx_file_{gid}")
+        if telegram_source:
+            file_name = sanitize_filename(custom_name or file_name, f"zx_file_{gid}")
+        else:
+            file_name = sanitize_filename(custom_name or raw_url_name, f"zx_file_{gid}")
         start_time = time.time()
         dl_dir = os.path.join("downloads", gid)
         os.makedirs(dl_dir, exist_ok=True)
@@ -239,65 +256,78 @@ def load_leech_handlers():
         auto_refresh_task = asyncio.create_task(_auto_refresh_status(gid, status_msg))
 
         try:
-            async with aiohttp.ClientSession() as session:
-                async with session.get(url) as resp:
-                    if resp.status != 200:
-                        raise Exception(f"HTTP Error {resp.status}")
+            if telegram_source:
+                if custom_name:
+                    file_name = sanitize_filename(custom_name, file_name)
+                file_name = apply_user_affixes(file_name, user_data)
+                file_path = os.path.join(dl_dir, file_name)
+                await telegram_source.download(file_name=file_path)
+                total_size = os.path.getsize(file_path)
+                ok, reason = check_storage_and_limit(total_size, ZxConfig.DIRECT_LIMIT)
+                if not ok:
+                    raise Exception(reason)
+                ACTIVE_TASKS[gid]["file_name"] = file_name
+                ACTIVE_TASKS[gid]["stage"] = "Downloaded"
+            else:
+                async with aiohttp.ClientSession() as session:
+                    async with session.get(url) as resp:
+                        if resp.status != 200:
+                            raise Exception(f"HTTP Error {resp.status}")
 
-                    if not custom_name:
-                        cd = resp.headers.get("Content-Disposition", "")
-                        if "filename=" in cd:
-                            match = re.findall(r'filename\*?=(?:UTF-8\'\')?["\']?([^"\';]+)', cd, flags=re.IGNORECASE)
-                            if match:
-                                file_name = sanitize_filename(unquote(match[0]), file_name)
+                        if not custom_name:
+                            cd = resp.headers.get("Content-Disposition", "")
+                            if "filename=" in cd:
+                                match = re.findall(r'filename\*?=(?:UTF-8\'\')?["\']?([^"\';]+)', cd, flags=re.IGNORECASE)
+                                if match:
+                                    file_name = sanitize_filename(unquote(match[0]), file_name)
 
-                    total_size = int(resp.headers.get("Content-Length", 0))
-                    ok, reason = check_storage_and_limit(total_size, ZxConfig.DIRECT_LIMIT)
-                    if not ok:
-                        raise Exception(reason)
+                        total_size = int(resp.headers.get("Content-Length", 0))
+                        ok, reason = check_storage_and_limit(total_size, ZxConfig.DIRECT_LIMIT)
+                        if not ok:
+                            raise Exception(reason)
 
-                    file_name = apply_user_affixes(file_name, user_data)
-                    ACTIVE_TASKS[gid]["file_name"] = file_name
-                    file_path = os.path.join(dl_dir, file_name)
-                    downloaded = 0
-                    last_update = time.time()
+                        file_name = apply_user_affixes(file_name, user_data)
+                        ACTIVE_TASKS[gid]["file_name"] = file_name
+                        file_path = os.path.join(dl_dir, file_name)
+                        downloaded = 0
+                        last_update = time.time()
 
-                    with open(file_path, "wb") as f:
-                        async for chunk in resp.content.iter_chunked(1024 * 512):
-                            if ACTIVE_TASKS.get(gid, {}).get("cancelled"):
-                                raise asyncio.CancelledError("Stopped during Downloading")
+                        with open(file_path, "wb") as f:
+                            async for chunk in resp.content.iter_chunked(1024 * 512):
+                                if ACTIVE_TASKS.get(gid, {}).get("cancelled"):
+                                    raise asyncio.CancelledError("Stopped during Downloading")
 
-                            f.write(chunk)
-                            downloaded += len(chunk)
+                                f.write(chunk)
+                                downloaded += len(chunk)
 
-                            now = time.time()
-                            if now - last_update >= ZxConfig.STATUS_REFRESH_SEC:
-                                elapsed = now - start_time
-                                speed = downloaded / elapsed if elapsed > 0 else 0
-                                pct = (downloaded / total_size * 100) if total_size > 0 else 0
-                                eta = ((total_size - downloaded) / speed) if (total_size > 0 and speed > 0) else 0
-                                bar = get_progress_bar(pct)
+                                now = time.time()
+                                if now - last_update >= ZxConfig.STATUS_REFRESH_SEC:
+                                    elapsed = now - start_time
+                                    speed = downloaded / elapsed if elapsed > 0 else 0
+                                    pct = (downloaded / total_size * 100) if total_size > 0 else 0
+                                    eta = ((total_size - downloaded) / speed) if (total_size > 0 and speed > 0) else 0
+                                    bar = get_progress_bar(pct)
 
-                                cpu = psutil.cpu_percent()
-                                ram = psutil.virtual_memory().percent
-                                free_disk = format_size(shutil.disk_usage(".").free)
+                                    cpu = psutil.cpu_percent()
+                                    ram = psutil.virtual_memory().percent
+                                    free_disk = format_size(shutil.disk_usage(".").free)
 
-                                status_text = build_status_text(
-                                    file_name=file_name, pct=pct, stage_status="Downloading",
-                                    done_size=format_size(downloaded), total_size=format_size(total_size),
-                                    speed=format_size(speed), eta=format_time(eta), engine_name="Direct",
-                                    user_mention=user_mention, gid=gid,
-                                )
-                                ACTIVE_TASKS[gid].update(
-                                    pct=pct, stage="Downloading", done_size=format_size(downloaded),
-                                    total_size=format_size(total_size), speed=format_size(speed), eta=format_time(eta),
-                                    last_text=status_text,
-                                )
-                                try:
-                                    await status_msg.edit_text(status_text, reply_markup=get_status_buttons(gid))
-                                except Exception:
-                                    pass
-                                last_update = now
+                                    status_text = build_status_text(
+                                        file_name=file_name, pct=pct, stage_status="Downloading",
+                                        done_size=format_size(downloaded), total_size=format_size(total_size),
+                                        speed=format_size(speed), eta=format_time(eta), engine_name="Direct",
+                                        user_mention=user_mention, gid=gid,
+                                    )
+                                    ACTIVE_TASKS[gid].update(
+                                        pct=pct, stage="Downloading", done_size=format_size(downloaded),
+                                        total_size=format_size(total_size), speed=format_size(speed), eta=format_time(eta),
+                                        last_text=status_text,
+                                    )
+                                    try:
+                                        await status_msg.edit_text(status_text, reply_markup=get_status_buttons(gid))
+                                    except Exception:
+                                        pass
+                                    last_update = now
 
             # Split handling
             safe_bot_limit = 2097152000
@@ -316,21 +346,49 @@ def load_leech_handlers():
             )
             ACTIVE_TASKS[gid]["stage"] = "Splitting"
             await status_msg.edit_text(ACTIVE_TASKS[gid]["last_text"], reply_markup=get_status_buttons(gid))
+            split_started = time.time()
+            split_last_update = [0.0]
+            async def split_progress(current, total):
+                now = time.time()
+                if now - split_last_update[0] < 3 and current < total:
+                    return
+                split_last_update[0] = now
+                elapsed = max(0.01, now - split_started)
+                speed = current / elapsed
+                pct = current * 100 / total if total else 0
+                text = build_status_text(
+                    file_name=file_name, pct=pct, stage_status="Splitting",
+                    done_size=format_size(current), total_size=format_size(total),
+                    speed=format_size(speed), eta="Calculating", engine_name="Direct",
+                    user_mention=user_mention, gid=gid,
+                )
+                ACTIVE_TASKS[gid].update(last_text=text, pct=pct, done_size=format_size(current),
+                                         total_size=format_size(total), speed=format_size(speed), stage="Splitting")
+                try:
+                    await status_msg.edit_text(text, reply_markup=get_status_buttons(gid))
+                except Exception:
+                    pass
+
             if as_media and is_video(file_path) and os.path.getsize(file_path) > split_limit:
-                files_to_upload = await split_video_media(file_path, split_limit)
+                files_to_upload = await split_video_media(file_path, split_limit, split_progress)
             else:
-                files_to_upload = await split_file(file_path, split_limit, equal_splits)
+                files_to_upload = await split_file(file_path, split_limit, equal_splits, split_progress)
             total_parts = len(files_to_upload)
 
-            uploader_client = ZxClient.user if (ZxConfig.USER_TRANSMISSION and ZxClient.user) else ZxClient.bot
-
             user_dest = user_data.get("leech_dest", "Current Chat")
-            if str(user_dest).lstrip("-").isdigit():
+            if ZxConfig.BOT_PM and uid:
+                target_chat = uid
+            elif str(user_dest).lstrip("-").isdigit():
                 target_chat = int(user_dest)
             elif str(ZxConfig.EL_CHANNEL).lstrip("-").isdigit():
                 target_chat = int(ZxConfig.EL_CHANNEL)
             else:
                 target_chat = message.chat.id
+
+            uploader_client = ZxClient.user if (ZxConfig.USER_TRANSMISSION and ZxClient.user) else ZxClient.bot
+            upload_source = message.reply_to_message or message
+            upload_reply_id = await make_upload_reply_anchor(upload_source, uploader_client, target_chat)
+            uploaded_size = 0
 
             user_thumb_file = os.path.join(THUMB_DIR, f"{uid}.jpg")
             custom_thumb = user_thumb_file if os.path.exists(user_thumb_file) else None
@@ -354,7 +412,7 @@ def load_leech_handlers():
                         bar = get_progress_bar(pct)
 
                         status_text = build_status_text(
-                            file_name=part_name, pct=pct, stage_status=f"Uploading ({idx}/{total_parts})",
+                            file_name=part_name, pct=pct, stage_status="Uploading",
                             done_size=format_size(current), total_size=format_size(total),
                             speed=format_size(speed), eta=format_time(eta), engine_name="Telegram",
                             user_mention=user_mention, gid=gid,
@@ -371,20 +429,12 @@ def load_leech_handlers():
                         last_up_update = now
 
                 part_size = os.path.getsize(part_path)
-                caption = (
-                    "◈ <b>𝗭𝘅𝗭𝗼𝗻𝗲 𝗧𝗮𝘀𝗸 𝗖𝗼𝗺𝗽𝗹𝗲𝘁𝗲𝗱</b>\n"
-                    "────────────────────────\n"
-                    f"┌ Name  : <code>{part_name}</code>\n"
-                    f"├ Size  : {format_size(part_size)}\n"
-                    "├ Mode  : Leech (Telegram)\n"
-                    f"├ Time  : {format_time(time.time() - start_time)}\n"
-                    f"└ User  : {user_mention}"
-                )
+                caption = safe_name(part_name)
 
                 if as_media and is_video(part_path):
                     dur, w, h = await get_media_info(part_path)
                     thumb = custom_thumb or await take_thumbnail(part_path, dl_dir, dur)
-                    await uploader_client.send_video(
+                    await send_with_optional_reply(uploader_client, "send_video",
                         chat_id=target_chat,
                         video=part_path,
                         caption=caption,
@@ -394,25 +444,33 @@ def load_leech_handlers():
                         thumb=thumb,
                         supports_streaming=True,
                         progress=upload_progress,
+                        reply_to_message_id=upload_reply_id,
                     )
                 elif as_media and is_audio(part_path):
-                    await uploader_client.send_audio(
+                    await send_with_optional_reply(uploader_client, "send_audio",
                         chat_id=target_chat,
                         audio=part_path,
                         caption=caption,
                         thumb=custom_thumb,
                         progress=upload_progress,
+                        reply_to_message_id=upload_reply_id,
                     )
                 else:
-                    await uploader_client.send_document(
+                    await send_with_optional_reply(uploader_client, "send_document",
                         chat_id=target_chat,
                         document=part_path,
                         caption=caption,
                         thumb=custom_thumb,
                         progress=upload_progress,
+                        reply_to_message_id=upload_reply_id,
                     )
+                uploaded_size += part_size
 
             await status_msg.delete()
+            await send_task_completed(
+                message, file_name=file_name, total_size=uploaded_size,
+                mode="Leech (Telegram)", started=start_time, user_mention=user_mention,
+            )
 
         except asyncio.CancelledError:
             try:
