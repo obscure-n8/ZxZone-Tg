@@ -389,7 +389,7 @@ def load_leech_handlers():
             upload_source = message.reply_to_message or message
             upload_reply_id = await make_upload_reply_anchor(upload_source, uploader_client, target_chat)
             uploaded_size = 0
-            overall_upload_total = os.path.getsize(file_path)
+            overall_upload_total = sum(os.path.getsize(p) for p in files_to_upload)
             overall_upload_name = os.path.basename(file_path)
 
             user_thumb_file = os.path.join(THUMB_DIR, f"{uid}.jpg")
