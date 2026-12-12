@@ -3,7 +3,13 @@ from uvloop import install
 
 install()
 
-from wzgram.types import BotCommand
+from wzgram.types import (
+    BotCommand,
+    BotCommandScopeAllChatAdministrators,
+    BotCommandScopeAllGroupChats,
+    BotCommandScopeAllPrivateChats,
+    BotCommandScopeDefault,
+)
 from bot import LOGGER
 from bot.core.config_manager import ZxConfig
 from bot.core.db_manager import DbManager
@@ -13,6 +19,25 @@ from bot.modules.direct_leech import load_leech_handlers
 from bot.modules.advanced_leech import load_advanced_leech_handlers
 from bot.modules.user_settings import load_usetting_handlers
 from bot.modules.bot_settings import load_bsetting_handlers
+
+async def clear_stale_menu_commands():
+    # Telegram keeps a separate list per scope and language, and these take
+    # priority over the default list, so old alias entries can survive there.
+    scopes = (
+        BotCommandScopeDefault(),
+        BotCommandScopeAllPrivateChats(),
+        BotCommandScopeAllGroupChats(),
+        BotCommandScopeAllChatAdministrators(),
+    )
+    for scope in scopes:
+        for language_code in ("", "en"):
+            # The default list without a language is overwritten by set_bot_commands.
+            if isinstance(scope, BotCommandScopeDefault) and not language_code:
+                continue
+            try:
+                await ZxClient.bot.delete_bot_commands(scope=scope, language_code=language_code)
+            except Exception as e:
+                LOGGER.warning(f"Could not clear old menu commands: {e}")
 
 async def register_menu_commands():
     suffix = ZxConfig.CMD_SUFFIX
@@ -31,6 +56,7 @@ async def register_menu_commands():
         BotCommand(f"rmadmin{suffix}", "Demote admin user"),
         BotCommand(f"log{suffix}", "Get system log file"),
     ]
+    await clear_stale_menu_commands()
     await ZxClient.bot.set_bot_commands(commands)
     LOGGER.info("Telegram Menu Commands updated!")
 
