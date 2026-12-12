@@ -187,21 +187,8 @@ Provide the required environment variables through a protected `.env` file or yo
 ZxZone-Tg-main/
 ├── bot/
 │   ├── core/
-│   │   ├── config_manager.py
-│   │   ├── db_manager.py
-│   │   └── zx_client.py
 │   ├── helper/
-│   │   ├── media_utils.py
-│   │   ├── security.py
-│   │   ├── status_ui.py
-│   │   └── utils.py
 │   ├── modules/
-│   │   ├── basic.py
-│   │   ├── direct_leech.py
-│   │   ├── advanced_leech.py
-│   │   ├── user_settings.py
-│   │   └── bot_settings.py
-│   └── main.py
 ├── config_sample.py
 ├── requirements.txt
 ├── Dockerfile
