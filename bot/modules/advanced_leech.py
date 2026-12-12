@@ -19,12 +19,13 @@ from bot import LOGGER
 from bot.core.config_manager import ZxConfig
 from bot.core.db_manager import DbManager
 from bot.core.zx_client import ZxClient
-from bot.helper.media_utils import is_video, get_media_info, take_thumbnail, split_file
+from bot.helper.media_utils import is_video, is_audio, get_media_info, take_thumbnail, split_file, split_video_media
 from bot.helper.utils import format_size, format_time, get_progress_bar
 from bot.helper.security import is_authorized, check_storage_and_limit
 from bot.modules.user_settings import THUMB_DIR
 from bot.helper.qbt_manager import QBT
 from bot.helper.status_ui import build_status_text, status_keyboard
+from bot.helper.upload_utils import make_upload_reply_anchor, send_task_completed, safe_name, send_with_optional_reply
 
 TASKS = {}
 PENDING_YTDL = {}
@@ -70,6 +71,19 @@ def _clean_name(value, fallback):
     return (value[:180] or fallback)
 
 
+
+def _apply_leech_affixes(file_path, user_data):
+    directory, filename = os.path.split(file_path)
+    base, ext = os.path.splitext(filename)
+    prefix = user_data.get("file_prefix") if user_data.get("file_prefix") is not None else ZxConfig.FILE_PREFIX
+    suffix = user_data.get("file_suffix") if user_data.get("file_suffix") is not None else ZxConfig.FILE_SUFFIX
+    updated = f"{prefix + ' ' if prefix else ''}{base}{' ' + suffix if suffix else ''}{ext}".strip()
+    updated = _clean_name(updated, filename)
+    destination = os.path.join(directory, updated)
+    if destination != file_path:
+        os.replace(file_path, destination)
+    return destination
+
 def _target_chat(message, user_data):
     dest = user_data.get("leech_dest", "Current Chat")
     if str(dest).lstrip('-').isdigit():
@@ -82,10 +96,12 @@ def _target_chat(message, user_data):
 async def _upload_result(task, file_path, start_time, mode):
     gid = task["gid"]
     message = task["source_message"]
+    upload_source = task.get("upload_source_message") or message.reply_to_message or message
     uid = message.from_user.id if message.from_user else 0
     user_data = DbManager.get_user_data(uid)
+    file_path = _apply_leech_affixes(file_path, user_data)
     uploader = ZxClient.user if (ZxConfig.USER_TRANSMISSION and ZxClient.user) else ZxClient.bot
-    target = _target_chat(message, user_data)
+    target = uid if (ZxConfig.BOT_PM and uid) else _target_chat(message, user_data)
     split_cap = ZxClient.MAX_SPLIT_SIZE if ZxClient.IS_PREMIUM_USER else 2_000_000_000
     split_size = min(int(user_data.get("split_size", ZxConfig.DEFAULT_SPLIT_SIZE)), split_cap)
     source_size = os.path.getsize(file_path)
@@ -94,25 +110,39 @@ async def _upload_result(task, file_path, start_time, mode):
         done_size="0 B", total_size=format_size(source_size), speed="0 B",
         eta="Calculating", engine_name=task["engine_name"],
     )
-    parts = await split_file(file_path, split_size, user_data.get("equal_splits", ZxConfig.EQUAL_PARTS))
+    split_started = time.time()
+    split_last_update = [0.0]
+    async def split_progress(current, total):
+        now = time.time()
+        if now - split_last_update[0] < 3 and current < total:
+            return
+        split_last_update[0] = now
+        elapsed = max(0.01, now - split_started)
+        speed = current / elapsed
+        await _status(
+            task, file_name=os.path.basename(file_path), pct=current * 100 / total if total else 0,
+            stage_status="Splitting", done_size=format_size(current), total_size=format_size(total),
+            speed=format_size(speed), eta="Calculating", engine_name=task["engine_name"],
+        )
+    as_media = user_data.get("upload_as_media", ZxConfig.UPLOAD_AS_MEDIA)
+    if as_media and is_video(file_path) and source_size > split_size:
+        parts = await split_video_media(file_path, split_size, split_progress)
+    else:
+        parts = await split_file(
+            file_path, split_size, user_data.get("equal_splits", ZxConfig.EQUAL_PARTS), split_progress
+        )
+    upload_reply_id = await make_upload_reply_anchor(upload_source, uploader, target)
     thumb_file = os.path.join(THUMB_DIR, f"{uid}.jpg")
     custom_thumb = thumb_file if os.path.exists(thumb_file) else None
+    task.setdefault("uploaded_size", 0)
+    task.setdefault("uploaded_names", [])
     for idx, part in enumerate(parts, 1):
         if task.get("cancelled"):
             raise asyncio.CancelledError
         size = os.path.getsize(part)
         part_name = os.path.basename(part)
         user_mention = task["user_mention"]
-        caption = (
-            "◈ <b>ZxZone Task Completed</b>\n"
-            "────────────────────────\n"
-            f"┌ Name : <code>{part_name}</code>\n"
-            f"├ Size : {format_size(size)}\n"
-            f"├ Mode : {mode}\n"
-            f"├ Part : {idx}/{len(parts)}\n"
-            f"├ Time : {format_time(time.time()-start_time)}\n"
-            f"└ User : {user_mention}"
-        )
+        caption = safe_name(part_name)
         last_progress = [time.monotonic(), 0]
         async def progress(current, total):
             if task.get("cancelled"):
@@ -125,26 +155,33 @@ async def _upload_result(task, file_path, start_time, mode):
                 pct = current * 100 / total if total else 0
                 await _status(
                     task, file_name=part_name, pct=pct,
-                    stage_status=f"Uploading ({idx}/{len(parts)})",
+                    stage_status="Uploading",
                     done_size=format_size(current), total_size=format_size(total),
                     speed=format_size(speed), eta=format_time((total-current)/speed if speed else 0),
                     engine_name="Telegram",
                 )
-        if len(parts) == 1 and is_video(part):
+        if as_media and is_video(part):
             duration, width, height = await get_media_info(part)
             thumb = custom_thumb or await take_thumbnail(part, os.path.dirname(part), duration)
-            await uploader.send_video(
+            await send_with_optional_reply(uploader, "send_video",
                 chat_id=target, video=part, caption=caption, duration=duration,
                 width=width, height=height, thumb=thumb,
                 supports_streaming=True, progress=progress,
+                reply_to_message_id=upload_reply_id,
             )
-        elif len(parts) == 1 and part.lower().endswith((".mp3", ".m4a", ".flac", ".wav", ".ogg", ".opus", ".aac")):
-            await uploader.send_audio(chat_id=target, audio=part, caption=caption, progress=progress)
+        elif as_media and is_audio(part):
+            await send_with_optional_reply(uploader, "send_audio",
+                chat_id=target, audio=part, caption=caption, progress=progress,
+                reply_to_message_id=upload_reply_id,
+            )
         else:
-            await uploader.send_document(
+            await send_with_optional_reply(uploader, "send_document",
                 chat_id=target, document=part, caption=caption,
                 thumb=custom_thumb, progress=progress,
+                reply_to_message_id=upload_reply_id,
             )
+        task["uploaded_size"] += size
+        task["uploaded_names"].append(part_name)
 
 
 async def _run_ytdlp(task, url, quality, custom_name=None):
@@ -184,6 +221,8 @@ async def _run_ytdlp(task, url, quality, custom_name=None):
         asyncio.run_coroutine_threadsafe(coro, loop)
 
     def download():
+        uid = task["source_message"].from_user.id if task["source_message"].from_user else 0
+        cookie_file = os.path.join("user_files", str(uid), "Cookies.txt")
         opts = {
             "format": quality,
             "outtmpl": os.path.join(folder, "%(title).150B.%(ext)s"),
@@ -194,6 +233,8 @@ async def _run_ytdlp(task, url, quality, custom_name=None):
             "no_warnings": True,
             "continuedl": True,
         }
+        if os.path.isfile(cookie_file):
+            opts["cookiefile"] = cookie_file
         with yt_dlp.YoutubeDL(opts) as ydl:
             info = ydl.extract_info(url, download=True)
             return ydl.prepare_filename(info)
@@ -323,6 +364,8 @@ async def _start_task(message, kind, source, quality=None, custom_name=None):
         "text": "", "cancelled": False, "done": False, "runner": asyncio.current_task(),
         "file_name": initial_name, "user_mention": user_mention,
         "engine_name": engine, "stage": "Initializing",
+        "uploaded_size": 0, "uploaded_names": [], "started_at": time.time(),
+        "upload_source_message": message.reply_to_message or message,
     }
     TASKS[gid] = task
     initial_text = build_status_text(
@@ -343,10 +386,14 @@ async def _start_task(message, kind, source, quality=None, custom_name=None):
             await status_msg.delete()
         except Exception:
             pass
-        await message.reply_text(
-            "◈ <b>ZxZone Task Completed</b>\n"
-            "────────────────────────\n"
-            f"└ GID : <code>{gid}</code>"
+        uploaded_names = task.get("uploaded_names", [])
+        completed_name = uploaded_names[0] if uploaded_names else task.get("file_name", initial_name)
+        if len(uploaded_names) > 1:
+            completed_name += f" (+{len(uploaded_names) - 1} files)"
+        await send_task_completed(
+            message, file_name=completed_name, total_size=task.get("uploaded_size", 0),
+            mode="Leech (yt-dlp)" if kind == "yt-dlp" else "Leech (qBittorrent)",
+            started=task.get("started_at", time.time()), user_mention=user_mention,
         )
     except asyncio.CancelledError:
         task["cancelled"] = True
@@ -400,13 +447,18 @@ def load_advanced_leech_handlers():
     bot = ZxClient.bot
     suffix = ZxConfig.CMD_SUFFIX
 
-    @bot.on_message(filters.command([f"ytdlleech{suffix}"]))
+    @bot.on_message(filters.command([f"ytdlleech{suffix}", "yt"]))
     async def ytdl_command(_, message):
         if not is_authorized(message):
             return await message.reply_text("Unauthorized user/chat.")
         if ZxConfig.DISABLE_LEECH or ZxConfig.DISABLE_YTDLP:
             return await message.reply_text("yt-dlp leech is disabled by owner.")
         args = message.text.split(maxsplit=1)
+        if len(args) < 2 and message.reply_to_message:
+            replied = message.reply_to_message.text or message.reply_to_message.caption or ""
+            found = re.search(r"https?://\S+", replied)
+            if found:
+                args = [message.text, found.group(0).rstrip(")]>.,")]
         if len(args) < 2:
             return await message.reply_text(f"Usage: <code>/ytdlleech{suffix} M3U8_URL [-n filename.mkv]</code>")
         raw = args[1].strip()
@@ -453,13 +505,18 @@ def load_advanced_leech_handlers():
             pass
         asyncio.create_task(_start_task(source_message, "yt-dlp", url, quality, custom))
 
-    @bot.on_message(filters.command([f"qbleech{suffix}"]))
+    @bot.on_message(filters.command([f"qbleech{suffix}", "ql"]))
     async def qb_command(_, message):
         if not is_authorized(message):
             return await message.reply_text("Unauthorized user/chat.")
         if ZxConfig.DISABLE_LEECH or ZxConfig.DISABLE_TORRENTS:
             return await message.reply_text("Torrent leech is disabled by owner.")
         args = message.text.split(maxsplit=1)
+        if len(args) < 2 and message.reply_to_message:
+            replied = message.reply_to_message.text or message.reply_to_message.caption or ""
+            found = re.search(r"(?:magnet:\?\S+|https?://\S+)", replied)
+            if found:
+                args = [message.text, found.group(0).rstrip(")]>.,")]
         if len(args) < 2:
             return await message.reply_text(f"Usage: <code>/qbleech{suffix} MAGNET_LINK_OR_TORRENT_URL [-n filename]</code>")
         raw = args[1].strip()
