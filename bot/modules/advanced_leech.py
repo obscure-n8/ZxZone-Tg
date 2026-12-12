@@ -447,7 +447,7 @@ def load_advanced_leech_handlers():
     bot = ZxClient.bot
     suffix = ZxConfig.CMD_SUFFIX
 
-    @bot.on_message(filters.command([f"ytdlleech{suffix}", "yt"]))
+    @bot.on_message(filters.command([f"ytdlleech{suffix}", "yl"]))
     async def ytdl_command(_, message):
         if not is_authorized(message):
             return await message.reply_text("Unauthorized user/chat.")
