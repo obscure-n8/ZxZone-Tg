@@ -61,7 +61,7 @@ def load_bsetting_handlers():
     bot = ZxClient.bot
     suffix = ZxConfig.CMD_SUFFIX
 
-    @bot.on_message(filters.command([f"bsetting{suffix}"]))
+    @bot.on_message(filters.command([f"bsetting{suffix}", "bs"]))
     async def bsetting_cmd(_, message):
         if not message.from_user or not is_owner(message.from_user.id):
             return await message.reply_text("◈ <b>𝗭𝘅𝗭𝗼𝗻𝗲 𝗔𝗰𝗰𝗲𝘀𝘀 𝗗𝗲𝗻𝗶𝗲𝗱</b>\n────────────────────────\n└ Only OWNER_ID can access /bsetting.")
