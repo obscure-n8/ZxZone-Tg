@@ -7,6 +7,7 @@
 """
 import asyncio
 import os
+import shutil
 import tempfile
 import time
 from pathlib import Path
@@ -118,9 +119,18 @@ class QbtManager:
 
     async def _start(self):
         await self._stop()
+        # Docker images may rename qbittorrent-nox to zx_worker; Colab/Linux
+        # packages normally expose qbittorrent-nox. Resolve either executable.
+        candidates = [QBT_BINARY, "qbittorrent-nox", "zx_worker"]
+        binary = next((shutil.which(item) for item in candidates if item and shutil.which(item)), None)
+        if not binary:
+            raise RuntimeError(
+                "qBittorrent executable not found. Install it with: "
+                "apt-get install -y qbittorrent-nox"
+            )
         profile = await write_qbt_conf()
         self._proc = await asyncio.create_subprocess_exec(
-            QBT_BINARY,
+            binary,
             f"--profile={profile}",
             "--confirm-legal-notice",
             stdout=asyncio.subprocess.DEVNULL,
@@ -134,7 +144,7 @@ class QbtManager:
         last = None
         while time.monotonic() < deadline:
             if self._proc.returncode is not None:
-                raise RuntimeError(f"{QBT_BINARY} exited during startup (code {self._proc.returncode})")
+                raise RuntimeError(f"qBittorrent executable {binary} exited during startup (code {self._proc.returncode})")
             try:
                 await asyncio.to_thread(client.app_version)
                 break
@@ -157,7 +167,7 @@ class QbtManager:
         except Exception as exc:
             LOGGER.warning("qBittorrent preference enforcement failed: %s", exc)
         self._client = client
-        LOGGER.info("qBittorrent started (profile=%s, port=%s)", profile, QBT_PORT)
+        LOGGER.info("qBittorrent started (binary=%s, profile=%s, port=%s)", binary, profile, QBT_PORT)
 
     async def _stop(self):
         self._client = None
