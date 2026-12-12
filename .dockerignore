@@ -1,0 +1,29 @@
+# Version control
+.git
+.gitignore
+
+# Secrets and local configuration (configure through .env instead)
+.env
+.env.*
+config.py
+token.pickle
+credentials.json
+rclone.conf
+accounts/
+*.session*
+
+# Runtime data
+data/
+downloads/
+thumbnails/
+user_files/
+qbt_profile/
+*.log
+
+# Python and editor files
+venv/
+.venv/
+**/__pycache__/
+**/*.pyc
+.vscode/
+.idea/
