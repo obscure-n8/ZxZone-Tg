@@ -3,6 +3,7 @@ import re
 import asyncio
 import time
 import html
+import math
 from wzgram import filters
 from wzgram.types import InlineKeyboardMarkup, InlineKeyboardButton
 from bot.core.config_manager import ZxConfig
@@ -13,6 +14,8 @@ from bot.helper.common.utils import format_size
 from bot.helper.files.user_files import THUMB_DIR, USER_FILES_DIR
 from bot.helper.downloaders.gdrive_downloader import load_token
 from bot.helper.security.secret_store import encrypt_secret, decrypt_secret
+from wzgram.errors import FloodWait, MessageNotModified
+from bot import LOGGER
 
 USER_INPUT_STATE = {}
 
@@ -68,20 +71,55 @@ def _tool_ui(uid, key):
     return text, _buttons(rows)
 
 
-def _start_input_timeout(uid: int, state: dict):
+async def _edit_input_countdown(state: dict, remaining: int):
+    try:
+        await state["msg"].edit_text(
+            f"{state['prompt']}\n\n⏳ Time remaining: {remaining}s",
+            reply_markup=state["markup"],
+        )
+    except MessageNotModified:
+        pass
+    except FloodWait as exc:
+        await asyncio.sleep(min(int(exc.value), max(0, state["deadline"] - time.monotonic())))
+    except Exception:
+        LOGGER.exception("Could not update user settings input countdown")
+
+
+async def _start_input_timeout(uid: int, state: dict, prompt: str, markup):
+    state["prompt"] = prompt
+    state["markup"] = markup
+    state["deadline"] = time.monotonic() + 60
+    await _edit_input_countdown(state, 60)
+
     async def expire():
-        await asyncio.sleep(60)
-        current = USER_INPUT_STATE.get(uid)
-        if current is not state:
-            return
-        _cancel_input_state(uid)
-        panel = state["msg"]
-        try:
-            text = "◈ <b>Timeout</b>\n────────────────────────\nTimeout: 60s expired."
-            buttons = _buttons([[InlineKeyboardButton("Back", callback_data=f"us_main_{uid}")]])
-            await panel.edit_text(text, reply_markup=buttons)
-        except Exception:
-            pass
+        while USER_INPUT_STATE.get(uid) is state:
+            remaining = max(0, math.ceil(state["deadline"] - time.monotonic()))
+            if remaining <= 0:
+                USER_INPUT_STATE.pop(uid, None)
+                state["task"] = None
+                try:
+                    await state["msg"].edit_text(
+                        "◈ <b>Timeout</b>\n────────────────────────\nTimeout: 60s expired.",
+                        reply_markup=_buttons([[InlineKeyboardButton("Back", callback_data=f"us_main_{uid}")]]),
+                    )
+                except MessageNotModified:
+                    pass
+                except FloodWait as exc:
+                    await asyncio.sleep(int(exc.value))
+                    try:
+                        await state["msg"].edit_text(
+                            "◈ <b>Timeout</b>\n────────────────────────\nTimeout: 60s expired.",
+                            reply_markup=_buttons([[InlineKeyboardButton("Back", callback_data=f"us_main_{uid}")]]),
+                        )
+                    except MessageNotModified:
+                        pass
+                except Exception:
+                    LOGGER.exception("Could not edit expired user settings input")
+                return
+            await asyncio.sleep(min(3, remaining))
+            if USER_INPUT_STATE.get(uid) is state:
+                await _edit_input_countdown(state, max(0, math.ceil(state["deadline"] - time.monotonic())))
+
     state["task"] = asyncio.create_task(expire())
 
 
@@ -200,9 +238,9 @@ def _files_ui(uid):
         "Select a file to upload, replace or remove."
     )
     rows = [
-        [InlineKeyboardButton("cookies.txt · Set/Change" if cookies else "cookies.txt · Set", callback_data=f"us_file_cookies_{uid}")],
-        [InlineKeyboardButton("token.pickle · Set/Change" if token else "token.pickle · Set", callback_data=f"us_file_token_{uid}")],
-        [InlineKeyboardButton("rclone.conf · Set/Change" if rclone else "rclone.conf · Set", callback_data=f"us_file_rclone_{uid}")],
+        [InlineKeyboardButton("cookies.txt", callback_data=f"us_file_cookies_{uid}")],
+        [InlineKeyboardButton("token.pickle", callback_data=f"us_file_token_{uid}")],
+        [InlineKeyboardButton("rclone.conf", callback_data=f"us_file_rclone_{uid}")],
         [InlineKeyboardButton("Back", callback_data=f"us_main_{uid}")],
     ]
     return text, _buttons(rows)
@@ -254,6 +292,7 @@ def load_usetting_handlers():
         if query.from_user.id != uid:
             return await query.answer("This settings menu belongs to another user!", show_alert=True)
         action = "_".join(parts[1:-1])
+        _cancel_input_state(uid)
         data = DbManager.get_user_data(uid)
         if action == "close":
             _cancel_input_state(uid)
@@ -289,10 +328,10 @@ def load_usetting_handlers():
                     return await query.answer("Open /usetting in a private chat to enter credentials.", show_alert=True)
                 state = {"field": f"clink_credential_{key}", "msg": query.message}
                 USER_INPUT_STATE[uid] = state
-                _start_input_timeout(uid, state)
-                return await query.message.edit_text(
-                    f"Send the {CLINK_TOOLS[key][0]} API key/token now. Your message will be deleted after saving.",
-                    reply_markup=_buttons([[InlineKeyboardButton("Cancel", callback_data=f"us_tool_{key}_{uid}")]])
+                prompt = f"Send the {CLINK_TOOLS[key][0]} API key/token now. Your message will be deleted after saving."
+                markup = _buttons([[InlineKeyboardButton("Cancel", callback_data=f"us_tool_{key}_{uid}")]])
+                return await _start_input_timeout(
+                    uid, state, prompt, markup,
                 )
         elif action.startswith("file_"):
             kind = action.replace("file_", "")
@@ -322,21 +361,21 @@ def load_usetting_handlers():
             USER_INPUT_STATE[uid] = {"field": f"file_{kind}", "msg": query.message}
             filename = {"cookies": "cookies.txt", "token": "token.pickle", "rclone": "rclone.conf"}[kind]
             state = USER_INPUT_STATE[uid]
-            _start_input_timeout(uid, state)
-            return await query.message.edit_text(
-                f"◈ <b>Upload {filename}</b>\n────────────────────────\nSend the file as a document. It will be saved and this message will be deleted.",
-                reply_markup=_buttons([[InlineKeyboardButton("Cancel", callback_data=f"us_files_{uid}")]])
+            prompt = (
+                f"◈ <b>Upload {filename}</b>\n────────────────────────\n"
+                "Send the file as a document. It will be saved and this message will be deleted."
             )
+            markup = _buttons([[InlineKeyboardButton("Cancel", callback_data=f"us_files_{uid}")]])
+            return await _start_input_timeout(uid, state, prompt, markup)
         elif action.startswith("remove_"):
             kind = action.replace("remove_", "")
             path = _user_file(uid, kind)
             if os.path.exists(path): os.remove(path)
-            text, buttons = _files_ui(uid)
+            text, buttons = _file_panel(uid, kind)
         elif action.startswith("ask_") or action.startswith("edit_"):
             field = action[4:] if action.startswith("ask_") else action[5:]
             USER_INPUT_STATE[uid] = {"field": field, "msg": query.message}
             state = USER_INPUT_STATE[uid]
-            _start_input_timeout(uid, state)
             prompts = {
                 "thumb": "Send a photo now.",
                 "mirror_prefix": "Send Mirror Prefix, or <code>none</code> to clear.",
@@ -348,10 +387,12 @@ def load_usetting_handlers():
                 "split_size": "Send split size in MB (minimum 10).",
                 "leech_dest": "Send destination chat ID, or <code>none</code> for default.",
             }
-            return await query.message.edit_text(
-                "◈ <b>𝗔𝘄𝗮𝗶𝘁𝗶𝗻𝗴 𝗜𝗻𝗽𝘂𝘁</b>\n────────────────────────\n" + prompts.get(field, "Send your value."),
-                reply_markup=_buttons([[InlineKeyboardButton("Cancel", callback_data=f"us_main_{uid}")]])
+            prompt = (
+                "◈ <b>𝗔𝘄𝗮𝗶𝘁𝗶𝗻𝗴 𝗜𝗻𝗽𝘂𝘁</b>\n────────────────────────\n"
+                + prompts.get(field, "Send your value.")
             )
+            markup = _buttons([[InlineKeyboardButton("Cancel", callback_data=f"us_main_{uid}")]])
+            return await _start_input_timeout(uid, state, prompt, markup)
         else:
             text, buttons = _files_ui(uid)
         await query.message.edit_text(text, reply_markup=buttons)

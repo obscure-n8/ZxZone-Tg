@@ -2,6 +2,7 @@ import os
 import zipfile
 import shutil
 import asyncio
+import math
 from wzgram import filters
 from wzgram.types import InlineKeyboardMarkup, InlineKeyboardButton
 from bot.core.config_manager import ZxConfig
@@ -10,6 +11,8 @@ from bot.core.zx_client import ZxClient
 from bot.helper.security.security import is_owner
 from bot.helper.files.user_files import GLOBAL_TOKEN
 from bot.helper.downloaders.gdrive_downloader import load_token
+from wzgram.errors import FloodWait, MessageNotModified
+from bot import LOGGER
 
 OWNER_INPUT_STATE = {}
 
@@ -83,20 +86,58 @@ def _cancel_owner_input(uid):
         state["task"].cancel()
 
 
-def _start_owner_timeout(uid, state):
+async def _edit_owner_input(state, text):
+    try:
+        await state["msg"].edit_text(text, reply_markup=state["markup"])
+    except MessageNotModified:
+        pass
+    except FloodWait as exc:
+        await asyncio.sleep(min(int(exc.value), max(0, state["deadline"] - asyncio.get_running_loop().time())))
+    except Exception:
+        LOGGER.exception("Could not update owner settings input countdown")
+
+
+async def _start_owner_timeout(uid, state, prompt, markup):
+    state["prompt"] = prompt
+    state["markup"] = markup
+    state["deadline"] = asyncio.get_running_loop().time() + 60
+    await _edit_owner_input(state, f"{prompt}\n\n⏳ Time remaining: 60s")
+
     async def expire():
-        await asyncio.sleep(60)
-        if OWNER_INPUT_STATE.get(uid) is not state:
-            return
-        OWNER_INPUT_STATE.pop(uid, None)
-        try:
-            await state["msg"].edit_text(
-                "◈ <b>Timeout</b>\n────────────────────────\nTimeout: 60s expired.",
-                reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("Back", callback_data="bs_files")]])
-            )
-        except Exception:
-            pass
+        loop = asyncio.get_running_loop()
+        while OWNER_INPUT_STATE.get(uid) is state:
+            remaining = max(0, math.ceil(state["deadline"] - loop.time()))
+            if remaining <= 0:
+                OWNER_INPUT_STATE.pop(uid, None)
+                state["task"] = None
+                try:
+                    await state["msg"].edit_text(
+                        "◈ <b>Timeout</b>\n────────────────────────\nTimeout: 60s expired.",
+                        reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("Back", callback_data="bs_files")]])
+                    )
+                except MessageNotModified:
+                    pass
+                except FloodWait as exc:
+                    await asyncio.sleep(int(exc.value))
+                    try:
+                        await state["msg"].edit_text(
+                            "◈ <b>Timeout</b>\n────────────────────────\nTimeout: 60s expired.",
+                            reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("Back", callback_data="bs_files")]])
+                        )
+                    except MessageNotModified:
+                        pass
+                    except Exception:
+                        LOGGER.exception("Could not edit expired owner settings input after FloodWait")
+                except Exception:
+                    LOGGER.exception("Could not edit expired owner settings input")
+                return
+            await asyncio.sleep(min(3, remaining))
+            if OWNER_INPUT_STATE.get(uid) is state:
+                remaining = max(0, math.ceil(state["deadline"] - loop.time()))
+                await _edit_owner_input(state, f"{state['prompt']}\n\n⏳ Time remaining: {remaining}s")
+
     state["task"] = asyncio.create_task(expire())
+
 
 def build_bsetting_ui() -> tuple[str, InlineKeyboardMarkup]:
     text = (
@@ -175,9 +216,9 @@ async def save_global_token(message, panel):
         load_token(incoming)
     except RuntimeError as e:
         os.remove(incoming)
-        OWNER_INPUT_STATE[message.from_user.id] = {"var": "GLOBAL_TOKEN", "msg": panel}  # try again
         return await message.reply_text(f"{e}\nSend a valid token.pickle.")
     os.replace(incoming, GLOBAL_TOKEN)
+    _cancel_owner_input(message.from_user.id)
     try:
         await message.delete()
     except Exception:
@@ -195,7 +236,7 @@ def load_bsetting_handlers():
         if not message.from_user or not is_owner(message.from_user.id):
             return await message.reply_text("◈ <b>𝗭𝘅𝗭𝗼𝗻𝗲 𝗔𝗰𝗰𝗲𝘀𝘀 𝗗𝗲𝗻𝗶𝗲𝗱</b>\n────────────────────────\n└ Only OWNER_ID can access /bsetting.")
 
-        OWNER_INPUT_STATE.pop(message.from_user.id, None)
+        _cancel_owner_input(message.from_user.id)
         text, buttons = build_bsetting_ui()
         await message.reply_text(text, reply_markup=buttons)
 
@@ -261,13 +302,12 @@ def load_bsetting_handlers():
         if not is_owner(query.from_user.id):
             return await query.answer("Owner Only Panel!", show_alert=True)
 
+        _cancel_owner_input(query.from_user.id)
         data = query.data
         if data == "bs_close":
-            OWNER_INPUT_STATE.pop(query.from_user.id, None)
             await query.message.delete()
 
         elif data == "bs_main":
-            OWNER_INPUT_STATE.pop(query.from_user.id, None)
             text, buttons = build_bsetting_ui()
             await query.message.edit_text(text, reply_markup=buttons)
 
@@ -300,12 +340,13 @@ def load_bsetting_handlers():
                 return
             state = {"var": f"OWNER_FILE:{key}", "msg": query.message}
             OWNER_INPUT_STATE[query.from_user.id] = state
-            _start_owner_timeout(query.from_user.id, state)
             name, _ = OWNER_FILES[key]
-            await query.message.edit_text(
+            await _start_owner_timeout(
+                query.from_user.id,
+                state,
                 f"Send <code>{name}</code> as a document.\n"
                 "The uploaded message will be deleted immediately.",
-                reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("Cancel", callback_data="bs_files")]])
+                InlineKeyboardMarkup([[InlineKeyboardButton("Cancel", callback_data="bs_files")]]),
             )
 
         elif data.startswith("bs_delete_"):
@@ -322,14 +363,16 @@ def load_bsetting_handlers():
             await query.message.edit_text(text, reply_markup=buttons)
 
         elif data.startswith("bs_token"):
-            OWNER_INPUT_STATE.pop(query.from_user.id, None)
             if data == "bs_token_upload":
                 if query.message.chat.id != query.from_user.id:
                     return await query.answer("Open /bsetting in private chat to upload a token.", show_alert=True)
-                OWNER_INPUT_STATE[query.from_user.id] = {"var": "GLOBAL_TOKEN", "msg": query.message}
-                return await query.message.edit_text(
+                state = {"var": "GLOBAL_TOKEN", "msg": query.message}
+                OWNER_INPUT_STATE[query.from_user.id] = state
+                return await _start_owner_timeout(
+                    query.from_user.id,
+                    state,
                     "Send token.pickle as a document.",
-                    reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("Cancel", callback_data="bs_token")]]),
+                    InlineKeyboardMarkup([[InlineKeyboardButton("Cancel", callback_data="bs_token")]]),
                 )
             if data == "bs_token_remove" and os.path.isfile(GLOBAL_TOKEN):
                 os.remove(GLOBAL_TOKEN)
@@ -337,7 +380,6 @@ def load_bsetting_handlers():
             await query.message.edit_text(text, reply_markup=buttons)
 
         elif data == "bs_vars":
-            OWNER_INPUT_STATE.pop(query.from_user.id, None)
             btns = InlineKeyboardMarkup([
                 [
                     InlineKeyboardButton("Cloud Folder ID", callback_data="bs_edit_CLOUD_FOLDER_ID"),
@@ -362,20 +404,23 @@ def load_bsetting_handlers():
 
         elif data.startswith("bs_edit_"):
             var_name = data.replace("bs_edit_", "")
-            OWNER_INPUT_STATE[query.from_user.id] = {"var": var_name, "msg": query.message}
-            await query.message.edit_text(
+            state = {"var": var_name, "msg": query.message}
+            OWNER_INPUT_STATE[query.from_user.id] = state
+            await _start_owner_timeout(
+                query.from_user.id,
+                state,
                 "◈ <b>𝗭𝘅𝗭𝗼𝗻𝗲 𝗨𝗽𝗱𝗮𝘁𝗲 𝗩𝗮𝗿𝗶𝗮𝗯𝗹𝗲</b>\n"
                 "────────────────────────\n"
                 f"┌ Target : <code>{var_name}</code>\n"
                 "└ Send new value now (or <code>none</code> to clear):",
-                reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("Cancel", callback_data="bs_vars")]]),
+                InlineKeyboardMarkup([[InlineKeyboardButton("Cancel", callback_data="bs_vars")]]),
             )
 
     @bot.on_message(filters.private | filters.group, group=6)
     async def capture_owner_input(_, message):
         if not message.from_user or message.from_user.id not in OWNER_INPUT_STATE:
             return
-        state = OWNER_INPUT_STATE.pop(message.from_user.id)
+        state = OWNER_INPUT_STATE.get(message.from_user.id)
         var_name = state["var"]
         panel_msg = state["msg"]
 
@@ -405,8 +450,7 @@ def load_bsetting_handlers():
                     os.remove(incoming)
                 return await message.reply_text(f"Invalid {name}: {str(exc)[:300]}")
             os.replace(incoming, path)
-            if state.get("task"):
-                state["task"].cancel()
+            _cancel_owner_input(message.from_user.id)
             try:
                 await message.delete()
             except Exception:
@@ -417,11 +461,11 @@ def load_bsetting_handlers():
         if var_name == "GLOBAL_TOKEN":
             if message.chat.id == message.from_user.id and message.document:
                 return await save_global_token(message, panel_msg)
-            if not (message.text or "").startswith("/"):
-                OWNER_INPUT_STATE[message.from_user.id] = state  # keep waiting
             return
 
         raw_val = (message.text or "").strip()
+        if not raw_val or raw_val.startswith("/"):
+            return
         if raw_val.lower() == "none":
             val = ""
         elif var_name == "STATUS_REFRESH_SEC" and raw_val.isdigit():
@@ -431,6 +475,7 @@ def load_bsetting_handlers():
 
         ZxConfig.set(var_name, val)
         DbManager.update_bot_config(var_name, val)
+        _cancel_owner_input(message.from_user.id)
 
         try:
             await message.delete()
