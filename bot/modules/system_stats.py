@@ -111,7 +111,7 @@ def load_system_stats_handlers():
         await query.message.delete()
         await query.answer()
 
-    @bot.on_message(filters.command([f"status{suffix}"]))
+    @bot.on_message(filters.command([f"status{suffix}", "s"]))
     async def status_cmd(_, message):
         if not is_authorized(message):
             return await message.reply_text("◈ <b>Unauthorized User / Chat</b>")

@@ -240,12 +240,13 @@ def load_bsetting_handlers():
         text, buttons = build_bsetting_ui()
         await message.reply_text(text, reply_markup=buttons)
 
-    @bot.on_message(filters.command([f"auth{suffix}", f"unauth{suffix}"]))
+    @bot.on_message(filters.command([f"auth{suffix}", f"unauth{suffix}", "a", "ua"]))
     async def auth_cmd(_, message):
         if not message.from_user or not is_privileged(message.from_user.id):
             return await message.reply_text("◈ <b>𝗭𝘅𝗭𝗼𝗻𝗲 𝗔𝗰𝗰𝗲𝘀𝘀 𝗗𝗲𝗻𝗶𝗲𝗱</b>\n────────────────────────\n└ Owner or sudo users only.")
 
-        is_add = message.command[0].startswith("auth")
+        command = message.command[0].split("@", 1)[0].lower()
+        is_add = command == "a" or command.startswith("auth")
         target_id = None
 
         if message.reply_to_message and message.reply_to_message.from_user:
@@ -264,12 +265,13 @@ def load_bsetting_handlers():
 
         await message.reply_text(f"◈ <b>𝗭𝘅𝗭𝗼𝗻𝗲 𝗔𝗰𝗰𝗲𝘀𝘀 𝗖𝗼𝗻𝘁𝗿𝗼𝗹</b>\n────────────────────────\n└ {status}")
 
-    @bot.on_message(filters.command([f"addadmin{suffix}", f"rmadmin{suffix}"]))
+    @bot.on_message(filters.command([f"addadmin{suffix}", f"rmadmin{suffix}", "an", "rm"]))
     async def admin_cmd(_, message):
         if not message.from_user or not is_privileged(message.from_user.id):
             return await message.reply_text("◈ <b>𝗭𝘅𝗭𝗼𝗻𝗲 𝗔𝗰𝗰𝗲𝘀𝘀 𝗗𝗲𝗻𝗶𝗲𝗱</b>\n────────────────────────\n└ Owner or sudo users only.")
 
-        is_add = message.command[0].startswith("addadmin")
+        command = message.command[0].split("@", 1)[0].lower()
+        is_add = command == "an" or command.startswith("addadmin")
         if message.reply_to_message and message.reply_to_message.from_user:
             target_id = message.reply_to_message.from_user.id
         elif len(message.command) > 1 and message.command[1].isdigit():
