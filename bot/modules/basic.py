@@ -5,6 +5,7 @@ from wzgram.types import InlineKeyboardMarkup, InlineKeyboardButton
 from bot import bot_start_time
 from bot.core.config_manager import ZxConfig
 from bot.core.zx_client import ZxClient
+from bot.helper.security.security import is_authorized
 
 def load_basic_handlers():
     bot = ZxClient.bot
@@ -38,6 +39,8 @@ def load_basic_handlers():
 
     @bot.on_message(filters.command([f"help{suffix}"]))
     async def help_cmd(_, message):
+        if not is_authorized(message):
+            return await message.reply_text("◈ <b>Unauthorized User / Chat</b>")
         text = (
             "◈ <b>𝗭𝘅𝗭𝗼𝗻𝗲 𝗖𝗼𝗺𝗺𝗮𝗻𝗱 𝗚𝘂𝗶𝗱𝗲</b>\n"
             "────────────────────────\n"
@@ -72,6 +75,8 @@ def load_basic_handlers():
 
     @bot.on_message(filters.command([f"ping{suffix}"]))
     async def ping_cmd(_, message):
+        if not is_authorized(message):
+            return await message.reply_text("◈ <b>Unauthorized User / Chat</b>")
         t1 = time()
         msg = await message.reply_text("Checking latency...")
         t2 = time()

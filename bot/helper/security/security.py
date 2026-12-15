@@ -1,34 +1,54 @@
 import shutil
+import re
 from bot.core.config_manager import ZxConfig
 from bot.core.db_manager import DbManager
 
+
+def _configured_ids(value) -> set[int]:
+    if isinstance(value, (list, tuple, set)):
+        values = value
+    else:
+        values = re.findall(r"-?\d+", str(value or ""))
+    return {int(item) for item in values if str(item).lstrip("-").isdigit()}
+
+
 def is_owner(user_id: int) -> bool:
-    return user_id == ZxConfig.OWNER_ID
+    return bool(user_id and ZxConfig.OWNER_ID and user_id == ZxConfig.OWNER_ID)
+
+
+def is_sudo(user_id: int) -> bool:
+    return bool(user_id and user_id in _configured_ids(ZxConfig.SUDO_USERS))
+
+
+def is_privileged(user_id: int) -> bool:
+    return is_owner(user_id) or is_sudo(user_id)
+
 
 def is_admin(user_id: int) -> bool:
-    if is_owner(user_id):
+    if is_privileged(user_id):
         return True
-    admins = [int(x) for x in str(ZxConfig.ADMIN_USERS).split() if x.isdigit()]
-    if user_id in admins:
+    if user_id in _configured_ids(ZxConfig.ADMIN_USERS):
         return True
     user_data = DbManager.get_user_data(user_id)
     return bool(user_data.get("is_admin", False))
+
 
 def is_authorized(message) -> bool:
     user_id = message.from_user.id if message.from_user else 0
     chat_id = message.chat.id
 
-    if is_admin(user_id):
+    if is_privileged(user_id) or is_admin(user_id):
         return True
 
-    allowed_chats = [int(x) for x in str(ZxConfig.ALLOWED_GROUPS).split() if x.lstrip("-").isdigit()]
-    if chat_id in allowed_chats or user_id in allowed_chats:
+    allowed_ids = _configured_ids(ZxConfig.ALLOWED_GROUPS)
+    if chat_id in allowed_ids or user_id in allowed_ids:
         return True
 
-    # Check dynamic authorized chats/users from MongoDB
     bot_cfg = DbManager.get_bot_config()
-    db_auth = bot_cfg.get("auth_chats", [])
-    if chat_id in db_auth or user_id in db_auth:
+    authorized_ids = set()
+    for key in ("auth_chats", "auth_users", "authorized_users"):
+        authorized_ids.update(_configured_ids(bot_cfg.get(key, [])))
+    if chat_id in authorized_ids or user_id in authorized_ids:
         return True
 
     return False

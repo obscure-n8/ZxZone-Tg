@@ -8,7 +8,7 @@ from wzgram.types import InlineKeyboardMarkup, InlineKeyboardButton
 from bot.core.config_manager import ZxConfig
 from bot.core.db_manager import DbManager
 from bot.core.zx_client import ZxClient
-from bot.helper.security.security import is_owner
+from bot.helper.security.security import is_privileged
 from bot.helper.files.user_files import GLOBAL_TOKEN
 from bot.helper.downloaders.gdrive_downloader import load_token
 from wzgram.errors import FloodWait, MessageNotModified
@@ -233,8 +233,8 @@ def load_bsetting_handlers():
 
     @bot.on_message(filters.command([f"bsetting{suffix}", "bs"]))
     async def bsetting_cmd(_, message):
-        if not message.from_user or not is_owner(message.from_user.id):
-            return await message.reply_text("◈ <b>𝗭𝘅𝗭𝗼𝗻𝗲 𝗔𝗰𝗰𝗲𝘀𝘀 𝗗𝗲𝗻𝗶𝗲𝗱</b>\n────────────────────────\n└ Only OWNER_ID can access /bsetting.")
+        if not message.from_user or not is_privileged(message.from_user.id):
+            return await message.reply_text("◈ <b>𝗭𝘅𝗭𝗼𝗻𝗲 𝗔𝗰𝗰𝗲𝘀𝘀 𝗗𝗲𝗻𝗶𝗲𝗱</b>\n────────────────────────\n└ Only OWNER_ID or SUDO_USERS can access /bsetting.")
 
         _cancel_owner_input(message.from_user.id)
         text, buttons = build_bsetting_ui()
@@ -242,8 +242,8 @@ def load_bsetting_handlers():
 
     @bot.on_message(filters.command([f"auth{suffix}", f"unauth{suffix}"]))
     async def auth_cmd(_, message):
-        if not message.from_user or not is_owner(message.from_user.id):
-            return await message.reply_text("◈ <b>𝗭𝘅𝗭𝗼𝗻𝗲 𝗔𝗰𝗰𝗲𝘀𝘀 𝗗𝗲𝗻𝗶𝗲𝗱</b>\n────────────────────────\n└ Owner only command.")
+        if not message.from_user or not is_privileged(message.from_user.id):
+            return await message.reply_text("◈ <b>𝗭𝘅𝗭𝗼𝗻𝗲 𝗔𝗰𝗰𝗲𝘀𝘀 𝗗𝗲𝗻𝗶𝗲𝗱</b>\n────────────────────────\n└ Owner or sudo users only.")
 
         is_add = message.command[0].startswith("auth")
         target_id = None
@@ -256,7 +256,13 @@ def load_bsetting_handlers():
             target_id = message.chat.id
 
         bot_cfg = DbManager.get_bot_config()
-        auth_list = list(bot_cfg.get("auth_chats", []))
+        stored_auth = bot_cfg.get("auth_chats", [])
+        if not isinstance(stored_auth, (list, tuple, set)):
+            stored_auth = str(stored_auth or "").replace(",", " ").split()
+        auth_list = [
+            int(value) for value in stored_auth
+            if str(value).lstrip("-").isdigit()
+        ]
 
         if is_add:
             if target_id not in auth_list:
@@ -273,8 +279,8 @@ def load_bsetting_handlers():
 
     @bot.on_message(filters.command([f"addadmin{suffix}", f"rmadmin{suffix}"]))
     async def admin_cmd(_, message):
-        if not message.from_user or not is_owner(message.from_user.id):
-            return await message.reply_text("◈ <b>𝗭𝘅𝗭𝗼𝗻𝗲 𝗔𝗰𝗰𝗲𝘀𝘀 𝗗𝗲𝗻𝗶𝗲𝗱</b>\n────────────────────────\n└ Owner only command.")
+        if not message.from_user or not is_privileged(message.from_user.id):
+            return await message.reply_text("◈ <b>𝗭𝘅𝗭𝗼𝗻𝗲 𝗔𝗰𝗰𝗲𝘀𝘀 𝗗𝗲𝗻𝗶𝗲𝗱</b>\n────────────────────────\n└ Owner or sudo users only.")
 
         is_add = message.command[0].startswith("addadmin")
         if message.reply_to_message and message.reply_to_message.from_user:
@@ -290,7 +296,7 @@ def load_bsetting_handlers():
 
     @bot.on_message(filters.command([f"log{suffix}"]))
     async def log_cmd(_, message):
-        if not message.from_user or not is_owner(message.from_user.id):
+        if not message.from_user or not is_privileged(message.from_user.id):
             return
         if os.path.exists("zxzone.log"):
             await message.reply_document("zxzone.log", caption="◈ <b>𝗭𝘅𝗭𝗼𝗻𝗲 𝗦𝘆𝘀𝘁𝗲𝗺 𝗟𝗼𝗴𝘀</b>")
@@ -299,7 +305,7 @@ def load_bsetting_handlers():
 
     @bot.on_callback_query(filters.regex(r"^bs_"))
     async def bsetting_callbacks(_, query):
-        if not is_owner(query.from_user.id):
+        if not is_privileged(query.from_user.id):
             return await query.answer("Owner Only Panel!", show_alert=True)
 
         _cancel_owner_input(query.from_user.id)

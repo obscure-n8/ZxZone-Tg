@@ -1,6 +1,5 @@
 """Status buttons and /cancel_<gid> for every kind of task."""
 import asyncio
-import re
 import secrets
 import shutil
 import time
@@ -11,7 +10,7 @@ from wzgram.types import InlineKeyboardMarkup, InlineKeyboardButton
 from bot.core.config_manager import ZxConfig
 from bot.core.zx_client import ZxClient
 from bot.helper.status import status_manager
-from bot.helper.security.security import is_owner
+from bot.helper.security.security import is_privileged
 from bot.helper.services.qbt_manager import QBT
 from bot.helper.uploaders.upload_utils import safe_name
 
@@ -19,10 +18,7 @@ CANCEL_ALL_PENDING = {}
 
 
 def _can_cancel_all(user_id: int) -> bool:
-    configured = ZxConfig.SUDO_USERS
-    values = configured if isinstance(configured, (list, tuple, set)) else re.findall(r"-?\d+", str(configured))
-    sudo_users = {int(value) for value in values if str(value).lstrip("-").isdigit()}
-    return is_owner(user_id) or user_id in sudo_users
+    return is_privileged(user_id)
 
 
 async def cancel_task(gid: str, *, notify: bool = True) -> bool:

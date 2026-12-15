@@ -14,6 +14,7 @@ from bot.core.zx_client import ZxClient
 from bot.helper.status import status_manager
 from bot.helper.status.package_stats import package_stats_text, task_engine_label, task_limits_text
 from bot.helper.common.utils import format_size, format_time
+from bot.helper.security.security import is_authorized
 
 
 def _stats_keyboard():
@@ -69,6 +70,8 @@ def load_system_stats_handlers():
 
     @bot.on_message(filters.command([f"stats{suffix}"]))
     async def stats_cmd(_, message):
+        if not is_authorized(message):
+            return await message.reply_text("◈ <b>Unauthorized User / Chat</b>")
         await message.reply_text(
             "◈ <b>ZxZone Statistics</b>\n"
             "────────────────────────\n"
@@ -110,6 +113,8 @@ def load_system_stats_handlers():
 
     @bot.on_message(filters.command([f"status{suffix}"]))
     async def status_cmd(_, message):
+        if not is_authorized(message):
+            return await message.reply_text("◈ <b>Unauthorized User / Chat</b>")
         if status_manager.chat_tasks(message.chat.id):
             await status_manager.show(message.chat.id, message)
             return

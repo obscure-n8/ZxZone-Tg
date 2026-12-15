@@ -17,6 +17,7 @@ from bot import LOGGER
 from bot.core.config_manager import ZxConfig
 from bot.core.zx_client import ZxClient
 from bot.helper.common.utils import format_size
+from bot.helper.security.security import is_authorized
 
 _MAX_SAMPLE_SIZE = 8 * 1024 * 1024
 _TELEGRAPH_TOKEN = None
@@ -260,6 +261,8 @@ def load_mediainfo_handlers():
 
     @bot.on_message(filters.command([f"mediainfo{suffix}", "mi"]))
     async def mediainfo_cmd(_, message):
+        if not is_authorized(message):
+            return await message.reply_text("◈ <b>Unauthorized User / Chat</b>")
         progress = await message.reply_text("◈ <b>Generating MediaInfo report...</b>")
         try:
             command_parts = (message.text or message.caption or "").split(maxsplit=1)

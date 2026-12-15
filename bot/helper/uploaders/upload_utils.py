@@ -33,7 +33,9 @@ async def make_upload_reply_anchor(message, uploader, target_chat):
         return None
 
 
-async def send_task_completed(message, *, file_name, total_size, mode, started, user_mention):
+async def send_task_completed(
+    message, *, file_name, total_size, mode, started, user_mention, reply_markup=None,
+):
     text = (
         "◈ <b>Name</b>  : " + f"<code>{safe_name(file_name)}</code>\n"
         "────────────────────────\n"
@@ -43,9 +45,11 @@ async def send_task_completed(message, *, file_name, total_size, mode, started, 
         f"└ <b>User</b>  : {user_mention}"
     )
     try:
-        return await message.reply_text(text, reply_to_message_id=message.id)
+        return await message.reply_text(
+            text, reply_to_message_id=message.id, reply_markup=reply_markup,
+        )
     except Exception:
-        return await message.reply_text(text)
+        return await message.reply_text(text, reply_markup=reply_markup)
 
 
 async def send_task_failed(message, *, file_name, stage, reason, user_mention):

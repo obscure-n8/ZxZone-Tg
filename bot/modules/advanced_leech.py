@@ -20,16 +20,14 @@ from bot import LOGGER
 from bot.core.config_manager import ZxConfig
 from bot.core.db_manager import DbManager
 from bot.core.zx_client import ZxClient
-from bot.helper.files.split_limits import split_size as task_split_size
-from bot.helper.files.media_utils import is_video, is_audio, get_media_info, take_thumbnail, split_file, split_video_media
 from bot.helper.common.utils import format_size, format_time, get_progress_bar
 from bot.helper.security.security import is_authorized, check_storage_and_limit
-from bot.modules.user_settings import THUMB_DIR
 from bot.helper.services.qbt_manager import QBT
 from bot.helper.status import status_manager
-from bot.helper.uploaders.upload_utils import make_upload_reply_anchor, send_task_completed, send_task_failed, safe_name, send_with_optional_reply
+from bot.helper.uploaders.upload_utils import send_task_completed, send_task_failed, safe_name
 from bot.helper.uploaders.gdrive_uploader import upload_to_gdrive
 from bot.helper.tasks.task_progress import TaskProgress
+from bot.helper.uploaders.leech_uploader import delivery_keyboard, upload_files
 from bot.helper.tasks.task_args import parse_leech_args
 from bot.helper.files.archive_utils import create_archive, extract_archive, is_archive, list_files
 from bot.helper.files.user_files import (
@@ -208,19 +206,9 @@ def _apply_leech_affixes(file_path, user_data):
         os.replace(file_path, destination)
     return destination
 
-def _target_chat(message, user_data):
-    dest = user_data.get("leech_dest", "Current Chat")
-    if str(dest).lstrip('-').isdigit():
-        return int(dest)
-    if str(ZxConfig.EL_CHANNEL).lstrip('-').isdigit():
-        return int(ZxConfig.EL_CHANNEL)
-    return message.chat.id
-
-
 async def _upload_result(task, file_path, start_time, mode):
     gid = task["gid"]
     message = task["source_message"]
-    upload_source = task.get("upload_source_message") or message.reply_to_message or message
     uid = message.from_user.id if message.from_user else 0
     user_data = DbManager.get_user_data(uid)
     if task.get("select"):
@@ -257,94 +245,19 @@ async def _upload_result(task, file_path, start_time, mode):
         )
         await message.reply_text(text)
         return
-    uploader = ZxClient.user if (ZxConfig.USER_TRANSMISSION and ZxClient.user) else ZxClient.bot
-    target = uid if (ZxConfig.BOT_PM and uid) else _target_chat(message, user_data)
-    split_size = task_split_size(user_data, None, uploader)
-    source_size = os.path.getsize(file_path)
-    # video splits use ffmpeg; anything else is a raw split, labelled 7z
-    split_as_video = user_data.get("upload_as_media", ZxConfig.UPLOAD_AS_MEDIA) and is_video(file_path)
-    task["split_tool"] = "ffmpeg" if split_as_video else "7z"
-    await _status(
-        task, file_name=os.path.basename(file_path), pct=0, stage_status="Splitting",
-        done_size="0 B", total_size=format_size(source_size), speed="0 B",
-        eta="Calculating",
-    )
-    split_started = time.time()
-    split_last_update = [0.0]
-    async def split_progress(current, total):
-        now = time.time()
-        if now - split_last_update[0] < 3 and current < total:
-            return
-        split_last_update[0] = now
-        elapsed = max(0.01, now - split_started)
-        speed = current / elapsed
-        await _status(
-            task, file_name=os.path.basename(file_path), pct=current * 100 / total if total else 0,
-            stage_status="Splitting", done_size=format_size(current), total_size=format_size(total),
-            speed=format_size(speed), eta="Calculating",
-        )
-    as_media = user_data.get("upload_as_media", ZxConfig.UPLOAD_AS_MEDIA)
-    if as_media and is_video(file_path) and source_size > split_size:
-        parts = await split_video_media(file_path, split_size, split_progress, user_data.get("equal_splits", ZxConfig.EQUAL_PARTS))
-    else:
-        parts = await split_file(
-            file_path, split_size, user_data.get("equal_splits", ZxConfig.EQUAL_PARTS), split_progress
-        )
-    upload_reply_id = await make_upload_reply_anchor(upload_source, uploader, target)
-    thumb_file = os.path.join(THUMB_DIR, f"{uid}.jpg")
-    custom_thumb = thumb_file if os.path.exists(thumb_file) else None
     task.setdefault("uploaded_size", 0)
     task.setdefault("uploaded_names", [])
-    # Keep one overall byte counter across all split parts of this source file.
-    uploaded_before_file = 0
-    overall_total = int(source_size)
-    for idx, part in enumerate(parts, 1):
-        if task.get("cancelled"):
-            raise asyncio.CancelledError
-        size = os.path.getsize(part)
-        part_name = os.path.basename(part)
-        user_mention = task["user_mention"]
-        caption = safe_name(part_name)
-        last_progress = [time.monotonic(), 0]
-        async def progress(current, total):
-            if task.get("cancelled"):
-                raise asyncio.CancelledError
-            now = time.monotonic()
-            if now - last_progress[0] >= 4:
-                elapsed = max(0.01, now - last_progress[0])
-                speed = max(0, current - last_progress[1]) / elapsed
-                last_progress[:] = [now, current]
-                overall_done = min(overall_total, uploaded_before_file + current)
-                pct = overall_done * 100 / overall_total if overall_total else 0
-                remaining = max(0, overall_total - overall_done)
-                await _status(
-                    task, file_name=os.path.basename(file_path), pct=pct,
-                    stage_status="Uploading",
-                    done_size=format_size(overall_done), total_size=format_size(overall_total),
-                    speed=format_size(speed), eta=format_time(remaining / speed if speed else 0),
-                )
-        if as_media and is_video(part):
-            duration, width, height = await get_media_info(part)
-            thumb = custom_thumb or await take_thumbnail(part, os.path.dirname(part), duration)
-            await send_with_optional_reply(uploader, "send_video",
-                chat_id=target, video=part, caption=caption, duration=duration,
-                width=width, height=height, thumb=thumb,
-                supports_streaming=True, progress=progress,
-                reply_to_message_id=upload_reply_id,
-            )
-        elif as_media and is_audio(part):
-            await send_with_optional_reply(uploader, "send_audio",
-                chat_id=target, audio=part, caption=caption, progress=progress,
-                reply_to_message_id=upload_reply_id,
-            )
-        else:
-            await send_with_optional_reply(uploader, "send_document",
-                chat_id=target, document=part, caption=caption,
-                thumb=custom_thumb, progress=progress,
-                reply_to_message_id=upload_reply_id,
-            )
-        task["uploaded_size"] += size
-        task["uploaded_names"].append(part_name)
+    delivery = task.setdefault("delivery_info", {})
+    uploaded = await upload_files(
+        [file_path],
+        message=message,
+        user_data=user_data,
+        reporter=TaskProgress(task),
+        work_dir=os.path.dirname(file_path),
+        delivery_info=delivery,
+    )
+    task["uploaded_size"] += uploaded
+    task["uploaded_names"].append(os.path.basename(file_path))
 
 
 async def _run_ytdlp(task, url, quality, custom_name=None):
@@ -650,7 +563,7 @@ async def _start_task(
         "mode": "#GDrive" if mirror else "#ytdlleech" if kind == "yt-dlp" else "#qbleech",
         "stage": f"Initializing {kind}", "total_size": "Unknown",
         "uploaded_size": 0, "uploaded_names": [], "started_at": time.time(),
-        "upload_source_message": message.reply_to_message or message,
+        "delivery_info": {},
     }
     try:
         await status_manager.add(task, message)
@@ -669,6 +582,7 @@ async def _start_task(
             message, file_name=completed_name, total_size=task.get("uploaded_size", 0),
             mode="#ytdlleech" if kind == "yt-dlp" else "#qbleech",
             started=task.get("started_at", time.time()), user_mention=user_mention,
+            reply_markup=delivery_keyboard(task.get("delivery_info")),
         )
     except asyncio.CancelledError:
         task["cancelled"] = True  # /cancel_ already confirmed it
