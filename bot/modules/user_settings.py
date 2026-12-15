@@ -1,5 +1,7 @@
 import os
 import re
+import asyncio
+import time
 from wzgram import filters
 from wzgram.types import InlineKeyboardMarkup, InlineKeyboardButton
 from bot.core.config_manager import ZxConfig
@@ -13,6 +15,40 @@ from bot.helper.downloaders.gdrive_downloader import load_token
 USER_INPUT_STATE = {}
 
 
+def _start_input_timeout(uid: int, state: dict):
+    async def expire():
+        await asyncio.sleep(60)
+        current = USER_INPUT_STATE.get(uid)
+        if current is not state:
+            return
+        _cancel_input_state(uid)
+        panel = state["msg"]
+        try:
+            text = "◈ <b>Timeout</b>\n────────────────────────\nTimeout: 60s expired."
+            buttons = _buttons([[InlineKeyboardButton("Back", callback_data=f"us_main_{uid}")]])
+            await panel.edit_text(text, reply_markup=buttons)
+        except Exception:
+            pass
+    state["task"] = asyncio.create_task(expire())
+
+
+def _cancel_input_state(uid: int):
+    state = USER_INPUT_STATE.pop(uid, None)
+    if state and state.get("task"):
+        state["task"].cancel()
+
+
+def _extract_gdrive_id(value: str) -> str:
+    value = (value or "").strip()
+    match = re.search(r"/folders/([A-Za-z0-9_-]+)", value)
+    if match:
+        return match.group(1)
+    match = re.search(r"[?&]id=([A-Za-z0-9_-]+)", value)
+    if match:
+        return match.group(1)
+    return value if re.fullmatch(r"[A-Za-z0-9_-]+", value) else ""
+
+
 def _buttons(rows):
     return InlineKeyboardMarkup(rows)
 
@@ -20,7 +56,11 @@ def _buttons(rows):
 def _user_file(uid, kind):
     folder = os.path.join(USER_FILES_DIR, str(uid))
     os.makedirs(folder, exist_ok=True)
-    return os.path.join(folder, "Cookies.txt" if kind == "cookies" else "Token.pickle")
+    return os.path.join(folder, {
+        "cookies": "Cookies.txt",
+        "token": "Token.pickle",
+        "rclone": "rclone.conf",
+    }.get(kind, "Unknown"))
 
 
 def _has_user_file(uid, kind):
@@ -66,7 +106,7 @@ def _mirror_ui(uid):
     )
     rows = [
         [InlineKeyboardButton("Mirror Prefix", callback_data=f"us_edit_mirror_prefix_{uid}"), InlineKeyboardButton("Mirror Suffix", callback_data=f"us_edit_mirror_suffix_{uid}")],
-        [InlineKeyboardButton("Gofile Token", callback_data=f"us_edit_gofile_token_{uid}"), InlineKeyboardButton("GDrive ID", callback_data=f"us_edit_gdrive_id_{uid}")],
+        [InlineKeyboardButton("Gofile Token", callback_data=f"us_edit_gofile_token_{uid}"), InlineKeyboardButton("gdrive_id", callback_data=f"us_gdrive_id_{uid}")],
         [InlineKeyboardButton("Back", callback_data=f"us_main_{uid}")],
     ]
     return text, _buttons(rows)
@@ -81,12 +121,14 @@ def _leech_ui(uid):
         f"┌ Prefix : <code>{data.get('file_prefix') or ZxConfig.FILE_PREFIX or 'None'}</code>\n"
         f"├ Suffix : <code>{data.get('file_suffix') or ZxConfig.FILE_SUFFIX or 'None'}</code>\n"
         f"├ Thumbnail : <code>{'Set' if thumb else 'Not Set'}</code>\n"
-        f"└ Upload As : <code>{'Media' if media else 'Document'}</code>"
+        f"├ Upload As : <code>{'Media' if media else 'Document'}</code>\n"
+        f"└ gdrive_id : <code>{data.get('gdrive_id') or 'Not Set'}</code>"
     )
     rows = [
         [InlineKeyboardButton("Leech Prefix", callback_data=f"us_edit_file_prefix_{uid}"), InlineKeyboardButton("Leech Suffix", callback_data=f"us_edit_file_suffix_{uid}")],
         [InlineKeyboardButton("Thumbnail", callback_data=f"us_thumb_{uid}"), InlineKeyboardButton(f"Upload As: {'Media' if media else 'Document'}", callback_data=f"us_media_{uid}")],
         [InlineKeyboardButton("Split Size", callback_data=f"us_edit_split_size_{uid}"), InlineKeyboardButton("Leech Destination", callback_data=f"us_edit_leech_dest_{uid}")],
+        [InlineKeyboardButton("gdrive_id", callback_data=f"us_gdrive_id_{uid}")],
         [InlineKeyboardButton("Back", callback_data=f"us_main_{uid}")],
     ]
     return text, _buttons(rows)
@@ -95,19 +137,47 @@ def _leech_ui(uid):
 def _files_ui(uid):
     cookies = _has_user_file(uid, "cookies")
     token = _has_user_file(uid, "token")
+    rclone = _has_user_file(uid, "rclone")
     text = (
         "◈ <b>𝗔𝗱𝗱 𝗙𝗶𝗹𝗲𝘀</b>\n────────────────────────\n"
-        f"┌ Cookies.txt : <code>{'Uploaded' if cookies else 'Not Set'}</code>\n"
-        f"└ Token.pickle : <code>{'Uploaded' if token else 'Not Set'}</code>\n\n"
+        f"┌ cookies.txt : <code>{'Exists' if cookies else 'Not Exists'}</code>\n"
+        f"├ token.pickle : <code>{'Exists' if token else 'Not Exists'}</code>\n"
+        f"└ rclone.conf : <code>{'Exists' if rclone else 'Not Exists'}</code>\n\n"
         "Select a file to upload, replace or remove."
     )
     rows = [
-        [InlineKeyboardButton("Cookies.txt · Set/Change", callback_data=f"us_upload_cookies_{uid}")],
-        [InlineKeyboardButton("Remove Cookies", callback_data=f"us_remove_cookies_{uid}")],
-        [InlineKeyboardButton("Token.pickle · Set/Change", callback_data=f"us_upload_token_{uid}")],
-        [InlineKeyboardButton("Remove Token", callback_data=f"us_remove_token_{uid}")],
+        [InlineKeyboardButton("cookies.txt · Set/Change" if cookies else "cookies.txt · Set", callback_data=f"us_file_cookies_{uid}")],
+        [InlineKeyboardButton("token.pickle · Set/Change" if token else "token.pickle · Set", callback_data=f"us_file_token_{uid}")],
+        [InlineKeyboardButton("rclone.conf · Set/Change" if rclone else "rclone.conf · Set", callback_data=f"us_file_rclone_{uid}")],
         [InlineKeyboardButton("Back", callback_data=f"us_main_{uid}")],
     ]
+    return text, _buttons(rows)
+
+
+def _gdrive_id_panel(uid):
+    value = DbManager.get_user_data(uid).get("gdrive_id") or ""
+    text = (
+        "◈ <b>Google Drive gdrive_id</b>\n────────────────────────\n"
+        f"└ Current : <code>{value or 'Not Set'}</code>"
+    )
+    rows = [[InlineKeyboardButton("Change" if value else "Set", callback_data=f"us_edit_gdrive_id_{uid}")]]
+    if value:
+        rows.append([InlineKeyboardButton("Remove", callback_data=f"us_remove_gdrive_id_{uid}")])
+    rows.append([InlineKeyboardButton("Back", callback_data=f"us_mirror_{uid}")])
+    return text, _buttons(rows)
+
+
+def _file_panel(uid, kind):
+    names = {"cookies": "cookies.txt", "token": "token.pickle", "rclone": "rclone.conf"}
+    exists = _has_user_file(uid, kind)
+    text = (
+        "◈ <b>{}</b>\n────────────────────────\n".format(names[kind]) +
+        f"└ Status : <code>{'Exists' if exists else 'Not Exists'}</code>"
+    )
+    rows = [[InlineKeyboardButton("Change" if exists else "Set", callback_data=f"us_upload_{kind}_{uid}")]]
+    if exists:
+        rows.append([InlineKeyboardButton("Delete", callback_data=f"us_remove_{kind}_{uid}")])
+    rows.append([InlineKeyboardButton("Back", callback_data=f"us_files_{uid}")])
     return text, _buttons(rows)
 
 
@@ -119,7 +189,7 @@ def load_usetting_handlers():
     async def usetting_cmd(_, message):
         if not message.from_user or not is_authorized(message):
             return await message.reply_text("◈ <b>𝗭𝘅𝗭𝗼𝗻𝗲 𝗔𝗰𝗰𝗲𝘀𝘀 𝗗𝗲𝗻𝗶𝗲𝗱</b>\n────────────────────────\n└ Unauthorized User.")
-        USER_INPUT_STATE.pop(message.from_user.id, None)
+        _cancel_input_state(message.from_user.id)
         text, buttons = build_usetting_ui(message.from_user)
         await message.reply_text(text, reply_markup=buttons, reply_to_message_id=message.id)
 
@@ -132,10 +202,10 @@ def load_usetting_handlers():
         action = "_".join(parts[1:-1])
         data = DbManager.get_user_data(uid)
         if action == "close":
-            USER_INPUT_STATE.pop(uid, None)
+            _cancel_input_state(uid)
             return await query.message.delete()
         if action == "main":
-            USER_INPUT_STATE.pop(uid, None)
+            _cancel_input_state(uid)
             text, buttons = build_usetting_ui(query.from_user)
         elif action == "mirror":
             text, buttons = _mirror_ui(uid)
@@ -143,6 +213,14 @@ def load_usetting_handlers():
             text, buttons = _leech_ui(uid)
         elif action == "files":
             text, buttons = _files_ui(uid)
+        elif action.startswith("file_"):
+            kind = action.replace("file_", "")
+            text, buttons = _file_panel(uid, kind)
+        elif action == "remove_gdrive_id":
+            DbManager.update_user_data(uid, {"gdrive_id": ""})
+            text, buttons = _gdrive_id_panel(uid)
+        elif action == "gdrive_id":
+            text, buttons = _gdrive_id_panel(uid)
         elif action == "media":
             DbManager.update_user_data(uid, {"upload_as_media": not data.get("upload_as_media", ZxConfig.UPLOAD_AS_MEDIA)})
             text, buttons = _leech_ui(uid)
@@ -161,7 +239,9 @@ def load_usetting_handlers():
         elif action.startswith("upload_"):
             kind = action.replace("upload_", "")
             USER_INPUT_STATE[uid] = {"field": f"file_{kind}", "msg": query.message}
-            filename = "Cookies.txt" if kind == "cookies" else "Token.pickle"
+            filename = {"cookies": "cookies.txt", "token": "token.pickle", "rclone": "rclone.conf"}[kind]
+            state = USER_INPUT_STATE[uid]
+            _start_input_timeout(uid, state)
             return await query.message.edit_text(
                 f"◈ <b>Upload {filename}</b>\n────────────────────────\nSend the file as a document. It will be saved and this message will be deleted.",
                 reply_markup=_buttons([[InlineKeyboardButton("Cancel", callback_data=f"us_files_{uid}")]])
@@ -174,6 +254,8 @@ def load_usetting_handlers():
         elif action.startswith("ask_") or action.startswith("edit_"):
             field = action[4:] if action.startswith("ask_") else action[5:]
             USER_INPUT_STATE[uid] = {"field": field, "msg": query.message}
+            state = USER_INPUT_STATE[uid]
+            _start_input_timeout(uid, state)
             prompts = {
                 "thumb": "Send a photo now.",
                 "mirror_prefix": "Send Mirror Prefix, or <code>none</code> to clear.",
@@ -206,23 +288,23 @@ def load_usetting_handlers():
         if field.startswith("file_"):
             kind = field.split("_", 1)[1]
             doc = message.document
-            expected = "Cookies.txt" if kind == "cookies" else "Token.pickle"
+            expected = {"cookies": "Cookies.txt", "token": "Token.pickle", "rclone": "rclone.conf"}[kind]
             if not doc:
                 return await message.reply_text(f"Please upload {expected} as a document.")
             path = _user_file(uid, kind)
             incoming = path + ".new"
             await message.download(file_name=incoming)
-            if kind != "cookies":
+            if kind == "token":
                 try:
                     load_token(incoming)
                 except RuntimeError as e:
                     os.remove(incoming)
                     return await message.reply_text(str(e))
             os.replace(incoming, path)
-            USER_INPUT_STATE.pop(uid, None)
+            _cancel_input_state(uid)
             try: await message.delete()
             except Exception: pass
-            text, buttons = _files_ui(uid)
+            text, buttons = _file_panel(uid, kind)
             return await panel.edit_text(text, reply_markup=buttons)
         if field == "thumb":
             if not message.photo:
@@ -232,6 +314,10 @@ def load_usetting_handlers():
         else:
             value = (message.text or "").strip()
             if value.lower() == "none": value = ""
+            if field == "gdrive_id":
+                value = _extract_gdrive_id(value)
+                if not value:
+                    return await message.reply_text("Enter a valid Google Drive folder ID or folder URL.")
             if field == "split_size":
                 try:
                     mb = int(value)
@@ -240,10 +326,13 @@ def load_usetting_handlers():
                 except ValueError:
                     return await message.reply_text("Enter a valid split size (minimum 10 MB).")
             DbManager.update_user_data(uid, {field: value})
-        USER_INPUT_STATE.pop(uid, None)
+        _cancel_input_state(uid)
         try: await message.delete()
         except Exception: pass
-        if field.startswith("mirror_") or field in ("gofile_token", "gdrive_id"):
+        if field == "gdrive_id":
+            text, buttons = _gdrive_id_panel(uid)
+            text = "◈ <b>Google Drive gdrive_id</b>\n────────────────────────\nYour gdrive_id has been saved!"
+        elif field.startswith("mirror_") or field == "gofile_token":
             text, buttons = _mirror_ui(uid)
         else:
             text, buttons = _leech_ui(uid)

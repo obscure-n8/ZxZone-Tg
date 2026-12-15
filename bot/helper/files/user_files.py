@@ -10,6 +10,8 @@ USER_FILES_DIR = os.path.abspath("user_files")
 THUMB_DIR = os.path.abspath("thumbnails")
 GLOBAL_TOKEN = os.path.join(USER_FILES_DIR, "global", "Token.pickle")  # set via /bsetting
 ROOT_TOKEN = os.path.abspath("token.pickle")
+GLOBAL_ACCOUNTS_DIR = os.path.abspath("accounts")
+GLOBAL_ACCOUNTS_ZIP = os.path.abspath("accounts.zip")
 
 _BOT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 

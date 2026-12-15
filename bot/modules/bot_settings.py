@@ -1,4 +1,7 @@
 import os
+import zipfile
+import shutil
+import asyncio
 from wzgram import filters
 from wzgram.types import InlineKeyboardMarkup, InlineKeyboardButton
 from bot.core.config_manager import ZxConfig
@@ -9,6 +12,91 @@ from bot.helper.files.user_files import GLOBAL_TOKEN
 from bot.helper.downloaders.gdrive_downloader import load_token
 
 OWNER_INPUT_STATE = {}
+
+OWNER_FILES = {
+    "config": ("config.py", os.path.abspath("config.py")),
+    "token": ("token.pickle", os.path.abspath("token.pickle")),
+    "rclone": ("rclone.conf", os.path.abspath("rclone.conf")),
+    "accounts": ("accounts.zip", os.path.abspath("accounts.zip")),
+    "drives": ("list_drives.txt", os.path.abspath("list_drives.txt")),
+    "shortener": ("shortener.txt", os.path.abspath("shortener.txt")),
+    "cookies": ("cookies.txt", os.path.abspath("cookies.txt")),
+    "netrc": (".netrc", os.path.abspath(".netrc")),
+}
+
+
+def _owner_file_exists(key):
+    if key == "accounts":
+        return os.path.isfile(OWNER_FILES[key][1]) or os.path.isdir(os.path.abspath("accounts"))
+    return os.path.isfile(OWNER_FILES[key][1])
+
+
+def _owner_files_ui():
+    text = (
+        "◈ ZxZone Owner Files Manager\n"
+        "────────────────────────\n"
+        f"┠ config.py → {'Exists' if _owner_file_exists('config') else 'Not Exists'}\n"
+        f"┠ token.pickle → {'Exists' if _owner_file_exists('token') else 'Not Exists'}\n"
+        f"┠ rclone.conf → {'Exists' if _owner_file_exists('rclone') else 'Not Exists'}\n"
+        f"┠ accounts.zip → {'Exists' if _owner_file_exists('accounts') else 'Not Exists'}\n"
+        f"┠ list_drives.txt → {'Exists' if _owner_file_exists('drives') else 'Not Exists'}\n"
+        f"┠ shortener.txt → {'Exists' if _owner_file_exists('shortener') else 'Not Exists'}\n"
+        f"┠ cookies.txt → {'Exists' if _owner_file_exists('cookies') else 'Not Exists'}\n"
+        f"┖ .netrc → {'Exists' if _owner_file_exists('netrc') else 'Not Exists'}"
+    )
+    rows = [[
+        InlineKeyboardButton("config.py", callback_data="bs_file_config"),
+        InlineKeyboardButton("token.pickle", callback_data="bs_file_token"),
+    ], [
+        InlineKeyboardButton("rclone.conf", callback_data="bs_file_rclone"),
+        InlineKeyboardButton("accounts.zip", callback_data="bs_file_accounts"),
+    ], [
+        InlineKeyboardButton("list_drives.txt", callback_data="bs_file_drives"),
+        InlineKeyboardButton("shortener.txt", callback_data="bs_file_shortener"),
+    ], [
+        InlineKeyboardButton("cookies.txt", callback_data="bs_file_cookies"),
+        InlineKeyboardButton(".netrc", callback_data="bs_file_netrc"),
+    ], [
+        InlineKeyboardButton("Back", callback_data="bs_main"),
+        InlineKeyboardButton("Close", callback_data="bs_close"),
+    ]]
+    return text, InlineKeyboardMarkup(rows)
+
+
+def _owner_file_panel(key):
+    name, path = OWNER_FILES[key]
+    exists = _owner_file_exists(key)
+    text = (
+        f"◈ <b>{name}</b>\n────────────────────────\n"
+        f"└ Status : <code>{'Exists' if exists else 'Not Exists'}</code>"
+    )
+    rows = [[InlineKeyboardButton("Change" if exists else "Set", callback_data=f"bs_upload_{key}")]]
+    if exists:
+        rows.append([InlineKeyboardButton("Delete", callback_data=f"bs_delete_{key}")])
+    rows.append([InlineKeyboardButton("Back", callback_data="bs_files")])
+    return text, InlineKeyboardMarkup(rows)
+
+
+def _cancel_owner_input(uid):
+    state = OWNER_INPUT_STATE.pop(uid, None)
+    if state and state.get("task"):
+        state["task"].cancel()
+
+
+def _start_owner_timeout(uid, state):
+    async def expire():
+        await asyncio.sleep(60)
+        if OWNER_INPUT_STATE.get(uid) is not state:
+            return
+        OWNER_INPUT_STATE.pop(uid, None)
+        try:
+            await state["msg"].edit_text(
+                "◈ <b>Timeout</b>\n────────────────────────\nTimeout: 60s expired.",
+                reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("Back", callback_data="bs_files")]])
+            )
+        except Exception:
+            pass
+    state["task"] = asyncio.create_task(expire())
 
 def build_bsetting_ui() -> tuple[str, InlineKeyboardMarkup]:
     text = (
@@ -29,7 +117,7 @@ def build_bsetting_ui() -> tuple[str, InlineKeyboardMarkup]:
             InlineKeyboardButton("Edit Variables", callback_data="bs_vars"),
         ],
         [
-            InlineKeyboardButton("Drive token.pickle", callback_data="bs_token"),
+            InlineKeyboardButton("Add Files", callback_data="bs_files"),
         ],
         [
             InlineKeyboardButton("Close", callback_data="bs_close"),
@@ -195,6 +283,44 @@ def load_bsetting_handlers():
             text, buttons = build_toggles_ui()
             await query.message.edit_text(text, reply_markup=buttons)
 
+        elif data == "bs_files":
+            _cancel_owner_input(query.from_user.id)
+            text, buttons = _owner_files_ui()
+            await query.message.edit_text(text, reply_markup=buttons)
+
+        elif data.startswith("bs_file_"):
+            key = data.replace("bs_file_", "")
+            if key in OWNER_FILES:
+                text, buttons = _owner_file_panel(key)
+                await query.message.edit_text(text, reply_markup=buttons)
+
+        elif data.startswith("bs_upload_"):
+            key = data.replace("bs_upload_", "")
+            if key not in OWNER_FILES:
+                return
+            state = {"var": f"OWNER_FILE:{key}", "msg": query.message}
+            OWNER_INPUT_STATE[query.from_user.id] = state
+            _start_owner_timeout(query.from_user.id, state)
+            name, _ = OWNER_FILES[key]
+            await query.message.edit_text(
+                f"Send <code>{name}</code> as a document.\n"
+                "The uploaded message will be deleted immediately.",
+                reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("Cancel", callback_data="bs_files")]])
+            )
+
+        elif data.startswith("bs_delete_"):
+            key = data.replace("bs_delete_", "")
+            if key in OWNER_FILES:
+                path = OWNER_FILES[key][1]
+                if os.path.isfile(path):
+                    os.remove(path)
+                if key == "accounts":
+                    shutil.rmtree(os.path.abspath("accounts"), ignore_errors=True)
+                    if os.path.isfile(OWNER_FILES["accounts"][1]):
+                        os.remove(OWNER_FILES["accounts"][1])
+            text, buttons = _owner_files_ui()
+            await query.message.edit_text(text, reply_markup=buttons)
+
         elif data.startswith("bs_token"):
             OWNER_INPUT_STATE.pop(query.from_user.id, None)
             if data == "bs_token_upload":
@@ -252,6 +378,41 @@ def load_bsetting_handlers():
         state = OWNER_INPUT_STATE.pop(message.from_user.id)
         var_name = state["var"]
         panel_msg = state["msg"]
+
+        if var_name.startswith("OWNER_FILE:"):
+            key = var_name.split(":", 1)[1]
+            name, path = OWNER_FILES[key]
+            if not message.document:
+                return await message.reply_text(f"Please send {name} as a document.")
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            incoming = path + ".new"
+            await message.download(file_name=incoming)
+            try:
+                if key == "token":
+                    load_token(incoming)
+                if key == "accounts":
+                    with zipfile.ZipFile(incoming) as archive:
+                        json_names = [n for n in archive.namelist() if n.lower().endswith(".json")]
+                        if not json_names:
+                            raise RuntimeError("accounts.zip must contain at least one .json service account.")
+                    accounts_dir = os.path.abspath("accounts")
+                    shutil.rmtree(accounts_dir, ignore_errors=True)
+                    os.makedirs(accounts_dir, exist_ok=True)
+                    with zipfile.ZipFile(incoming) as archive:
+                        archive.extractall(accounts_dir)
+            except Exception as exc:
+                if os.path.isfile(incoming):
+                    os.remove(incoming)
+                return await message.reply_text(f"Invalid {name}: {str(exc)[:300]}")
+            os.replace(incoming, path)
+            if state.get("task"):
+                state["task"].cancel()
+            try:
+                await message.delete()
+            except Exception:
+                pass
+            text, buttons = _owner_file_panel(key)
+            return await panel_msg.edit_text(text, reply_markup=buttons)
 
         if var_name == "GLOBAL_TOKEN":
             if message.chat.id == message.from_user.id and message.document:

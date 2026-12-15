@@ -21,6 +21,8 @@ class ZxConfig:
     # Storage & Cloud Engine
     CLOUD_FOLDER_ID = ""
     DIRECT_INDEX_URL = ""
+    GDRIVE_ID = ""
+    INDEX_URL = ""
     TEAM_DRIVE_MODE = False
     PREVENT_DUPLICATES = False
     SERVICE_ACCOUNT_MODE = False

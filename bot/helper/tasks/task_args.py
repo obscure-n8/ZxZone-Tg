@@ -1,4 +1,4 @@
-"""Parser for /leech arguments: [link] [-n name] [-z [password]] [-e [password]]."""
+"""Parser for leech and mirror arguments."""
 import re
 from dataclasses import dataclass
 
@@ -14,6 +14,10 @@ class LeechArgs:
     zip_password: str = ""
     extract: bool = False
     unzip_password: str = ""
+    bulk: int = 0
+    select: bool = False
+    links: list[str] | None = None
+    mirror: bool = False
 
 
 def _unquote_value(value: str) -> str:
@@ -21,6 +25,12 @@ def _unquote_value(value: str) -> str:
     if len(value) > 1 and value[0] == value[-1] and value[0] in "\"'":
         return value[1:-1]
     return value
+
+
+def parse_source_list(text: str) -> list[str]:
+    """Extract HTTP(S)/magnet links from command text, one per line or reply sequence."""
+    found = re.findall(r"(?:https?://|magnet:\?)[^\s]+", text or "")
+    return [link.rstrip(")]>.," ) for link in found]
 
 
 def parse_leech_args(text: str) -> LeechArgs:
@@ -34,6 +44,16 @@ def parse_leech_args(text: str) -> LeechArgs:
 
     pieces = _FLAG_RE.split(body)
     args = LeechArgs(link=pieces[0].strip())
+    args.links = []
+    args.bulk = 0
+    args.select = "-s" in re.findall(r"(?<!\S)-s(?!\S)", body)
+    bulk_match = re.search(r"(?<!\S)-b(?:\s+|=)?(\d+)(?!\S)", body)
+    if bulk_match:
+        args.bulk = max(1, int(bulk_match.group(1)))
+    body = re.sub(r"(?<!\S)-s(?!\S)", "", body)
+    body = re.sub(r"(?<!\S)-b(?:\s+|=)?\d+(?!\S)", "", body)
+    pieces = _FLAG_RE.split(body)
+    args.link = pieces[0].strip()
 
     for flag, raw in zip(pieces[1::2], pieces[2::2]):
         value = raw.strip()
@@ -50,6 +70,9 @@ def parse_leech_args(text: str) -> LeechArgs:
         else:
             args.extract, args.unzip_password = True, value
 
-    if args.link and not args.link.startswith(_URL_PREFIXES):
+    args.links = parse_source_list(args.link)
+    if args.links:
+        args.link = args.links[0]
+    elif args.link and not args.link.startswith(_URL_PREFIXES) and not args.link.startswith("magnet:?"):
         raise ValueError("Invalid HTTP/HTTPS URL provided.")
     return args

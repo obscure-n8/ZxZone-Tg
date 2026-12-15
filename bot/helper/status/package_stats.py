@@ -99,8 +99,10 @@ def engine_label(kind: str) -> str:
 def task_engine_label(task: dict) -> str:
     """Engine shown on a status card. The stage decides, so every task looks the same."""
     stage = str(task.get("stage", "")).lower()
+    if "gdrive" in stage or task.get("destination") == "gdrive":
+        return "GDrive API"
     if "upload" in stage:
-        return "Telegram"  # never a client library name or version
+        return "Telegram"
     if "split" in stage:
         return engine_label("7z" if task.get("split_tool") == "7z" else "ffmpeg")
     if any(word in stage for word in ("extract", "zipping", "archiv", "compress")):

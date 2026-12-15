@@ -4,6 +4,7 @@ import time
 import uuid
 import shutil
 import asyncio
+from dataclasses import replace
 from wzgram import filters
 from bot import LOGGER
 from bot.core.config_manager import ZxConfig
@@ -24,11 +25,17 @@ from bot.helper.downloaders.link_downloader import download_link
 from bot.helper.files.file_types import ensure_extension
 from bot.helper.files.split_limits import split_size
 from bot.helper.uploaders.leech_uploader import get_uploader, upload_files
+from bot.helper.common.utils import format_size
+from bot.helper.uploaders.gdrive_uploader import upload_to_gdrive
+from bot.helper.files.user_files import user_token_path, GLOBAL_TOKEN, ROOT_TOKEN, GLOBAL_ACCOUNTS_DIR
+from wzgram.types import InlineKeyboardMarkup, InlineKeyboardButton
+import random
 
 # Later volumes of a split archive: 7z opens them through the first one.
 _LATER_PART = re.compile(r"(\.part0*([2-9]|[1-9]\d+)\.rar|\.[rz]\d\d|\.(7z|zip)\.(?!001)\d{3})$", re.I)
 _VOLUME = re.compile(r"(\.part\d+\.rar|\.[rz]\d\d|\.(7z|zip)\.\d{3})$", re.I)
 _RUNNERS = set()  # strong references so running tasks are not garbage collected
+PENDING_SELECTION = {}
 
 
 def _size_guard(limit_gb: float):
@@ -46,6 +53,29 @@ def _notice(body: str) -> str:
     return (
         "◈ <b>𝗭𝘅𝗭𝗼𝗻𝗲 𝗦𝘆𝘀𝘁𝗲𝗺 𝗡𝗼𝘁𝗶𝗰𝗲</b>\n"
         "────────────────────────\n" + body
+    )
+
+
+def _mirror_configured(uid: int, user_data: dict) -> bool:
+    if user_data.get("gdrive_id") or ZxConfig.GDRIVE_ID or ZxConfig.CLOUD_FOLDER_ID:
+        if (
+            os.path.isfile(user_token_path(uid))
+            or os.path.isfile(GLOBAL_TOKEN)
+            or os.path.isfile(ROOT_TOKEN)
+            or (os.path.isdir(GLOBAL_ACCOUNTS_DIR) and any(
+                name.lower().endswith(".json")
+                for name in os.listdir(GLOBAL_ACCOUNTS_DIR)
+            ))
+        ):
+            return True
+    return (
+        os.path.isfile(user_token_path(uid))
+        or os.path.isfile(GLOBAL_TOKEN)
+        or os.path.isfile(ROOT_TOKEN)
+        or (os.path.isdir(GLOBAL_ACCOUNTS_DIR) and any(
+            name.lower().endswith(".json")
+            for name in os.listdir(GLOBAL_ACCOUNTS_DIR)
+        ))
     )
 
 
@@ -107,6 +137,9 @@ async def _process_and_upload(message, args, url, media_msg, task, reporter, roo
     """Download -> extract -> rename -> compress -> split/upload."""
     uid = message.from_user.id if message.from_user else 0
     user_data = DbManager.get_user_data(uid)
+    if getattr(args, "select", False):
+        user_data = dict(user_data)
+        user_data["upload_as_media"] = True
     dl_dir = os.path.join(root, "download")
     out_dir = os.path.join(root, "extracted")
     pack_dir = os.path.join(root, "archive")
@@ -212,10 +245,31 @@ async def _process_and_upload(message, args, url, media_msg, task, reporter, roo
             display = os.path.basename(files[0])
 
     # 5. Upload
-    uploaded = await upload_files(
-        files, message=message, user_data=user_data, reporter=reporter,
-        work_dir=work_dir, source_kind=kind,
-    )
+    if getattr(args, "mirror", False):
+        reporter.task.update(destination="gdrive", mode="#GDrive", stage="Uploading to GDrive")
+        uploaded_items, parent_id = await upload_to_gdrive(
+            files,
+            uid=uid,
+            user_data=user_data,
+            reporter=reporter,
+            destination_name=display,
+        )
+        uploaded = sum(os.path.getsize(p) for p in files if os.path.isfile(p))
+        links = [item.get("webViewLink") for item in uploaded_items if item.get("webViewLink")]
+        index_base = ZxConfig.INDEX_URL or ZxConfig.DIRECT_INDEX_URL
+        index_link = f"{index_base.rstrip('/')}/{parent_id}" if index_base else ""
+        await message.reply_text(
+            "◈ <b>Google Drive Upload Complete</b>\n────────────────────────\n"
+            f"├ Name : <code>{safe_name(display)}</code>\n"
+            f"├ Size : {format_size(uploaded)}\n"
+            f"├ Drive : {links[0] if links else 'Uploaded'}\n"
+            + (f"└ Index : {index_link}\n" if index_link else "")
+        )
+    else:
+        uploaded = await upload_files(
+            files, message=message, user_data=user_data, reporter=reporter,
+            work_dir=work_dir, source_kind=kind,
+        )
     if len(files) > 1:
         display = f"{display} ({len(files)} files)"
     return display, uploaded
@@ -253,6 +307,27 @@ async def _run_leech(message, args, url, media_msg, task):
         shutil.rmtree(root, ignore_errors=True)
 
 
+def _spawn_direct_task(message, args, url, media_msg, mirror=False):
+    gid = f"zx{uuid.uuid4().hex[:6]}"
+    user_mention = message.from_user.mention if message.from_user else "User"
+    if media_msg:
+        file_name = media_filename(*get_media(media_msg))
+    else:
+        file_name = name_from_url(url, f"zx_file_{gid}")
+    task = {
+        "gid": gid, "chat_id": message.chat.id, "cancelled": False,
+        "file_name": file_name, "user_mention": user_mention,
+        "engine_kind": "aria2", "destination": "gdrive" if mirror else "leech",
+        "mode": "#GDrive" if mirror else "#Leech", "started_at": time.time(),
+        "stage": "Initializing", "source_message": message,
+    }
+    transfer_args = replace(args, mirror=mirror)
+    runner = asyncio.create_task(_run_leech(message, transfer_args, url, media_msg, task))
+    task["runner"] = runner
+    _RUNNERS.add(runner)
+    runner.add_done_callback(_RUNNERS.discard)
+
+
 def load_leech_handlers():
     bot = ZxClient.bot
     suffix = ZxConfig.CMD_SUFFIX
@@ -279,23 +354,88 @@ def load_leech_handlers():
         url, media_msg = _find_source(message, args)
         if not url and not media_msg:
             return await message.reply_text(_usage(suffix))
+        sources = args.links or ([url] if url else [])
+        if args.bulk or len(sources) > 1:
+            for index, source in enumerate(sources[:args.bulk or len(sources)], 1):
+                item_args = replace(args, link=source)
+                _spawn_direct_task(message, item_args, source, None)
+            return await message.reply_text(_notice(f"└ Started {len(sources[:args.bulk or len(sources)])} sequential leech task(s)."))
+        if args.select:
+            token = uuid.uuid4().hex[:8]
+            pin = f"{random.randint(1000, 9999)}"
+            PENDING_SELECTION[token] = (message, args, url, media_msg, False, time.time())
+            rows = [
+                [InlineKeyboardButton("✅ Source 1", callback_data=f"dl_sel_toggle_{token}_0")],
+                [InlineKeyboardButton("Select All", callback_data=f"dl_sel_all_{token}"), InlineKeyboardButton("Done / Start", callback_data=f"dl_sel_start_{token}")],
+                [InlineKeyboardButton("Close / Cancel", callback_data=f"dl_sel_close_{token}")],
+            ]
+            return await message.reply_text(
+                f"◈ <b>Interactive File Selection</b>\n────────────────────────\n"
+                f"├ Pincode : <code>{pin}</code>\n└ Source : <code>{url or 'Replied media'}</code>",
+                reply_markup=InlineKeyboardMarkup(rows),
+            )
+        _spawn_direct_task(message, args, url, media_msg)
 
-        gid = f"zx{uuid.uuid4().hex[:6]}"
-        user_mention = message.from_user.mention if message.from_user else "User"
-        if media_msg:
-            file_name = media_filename(*get_media(media_msg))
-        else:
-            file_name = name_from_url(url, f"zx_file_{gid}")
+    @bot.on_message(filters.command([f"mirror{suffix}", "m"]))
+    async def mirror_cmd(_, message):
+        if not is_authorized(message):
+            return await message.reply_text("◈ <b>Access Denied</b>\n└ Unauthorized user/chat.")
+        if ZxConfig.DISABLE_MIRROR:
+            return await message.reply_text(_notice("└ Mirror feature is currently disabled by Owner."))
+        try:
+            args = parse_leech_args(message.text or message.caption)
+        except ValueError as e:
+            return await message.reply_text(_notice(f"└ {e}"))
+        uid = message.from_user.id if message.from_user else 0
+        user_data = DbManager.get_user_data(uid)
+        if not _mirror_configured(uid, user_data):
+            return await message.reply_text(
+                "◈ <b>Google Drive Not Configured</b>\n────────────────────────\n"
+                "└ Set token.pickle or gdrive_id in /usetting → Add Files or Mirror/Leech Settings."
+            )
+        url, media_msg = _find_source(message, args)
+        if not url and not media_msg:
+            return await message.reply_text(_notice("└ Reply to a file/link or provide an HTTP/HTTPS URL."))
+        if args.select:
+            token = uuid.uuid4().hex[:8]
+            pin = f"{random.randint(1000, 9999)}"
+            PENDING_SELECTION[token] = (message, args, url, media_msg, True, time.time())
+            rows = [
+                [InlineKeyboardButton("✅ Source 1", callback_data=f"dl_sel_toggle_{token}_0")],
+                [InlineKeyboardButton("Select All", callback_data=f"dl_sel_all_{token}"), InlineKeyboardButton("Done / Start", callback_data=f"dl_sel_start_{token}")],
+                [InlineKeyboardButton("Close / Cancel", callback_data=f"dl_sel_close_{token}")],
+            ]
+            return await message.reply_text(
+                f"◈ <b>Interactive Mirror Selection</b>\n────────────────────────\n"
+                f"├ Pincode : <code>{pin}</code>\n└ Source : <code>{url or 'Replied media'}</code>",
+                reply_markup=InlineKeyboardMarkup(rows),
+            )
+        sources = args.links or ([url] if url else [])
+        if args.bulk or len(sources) > 1:
+            for source in sources[:args.bulk or len(sources)]:
+                item_args = replace(args, link=source)
+                _spawn_direct_task(message, item_args, source, None, mirror=True)
+            return await message.reply_text(_notice(f"└ Started {len(sources[:args.bulk or len(sources)])} sequential mirror task(s)."))
+        _spawn_direct_task(message, args, url, media_msg, mirror=True)
 
-        task = {
-            "gid": gid, "chat_id": message.chat.id, "cancelled": False,
-            "file_name": file_name, "user_mention": user_mention,
-            "engine_kind": "aria2", "destination": "leech",
-            "mode": "#Leech", "started_at": time.time(),
-            "stage": "Initializing", "source_message": message,
-        }
-        # Run outside the dispatcher worker so long transfers never block other commands.
-        runner = asyncio.create_task(_run_leech(message, args, url, media_msg, task))
-        task["runner"] = runner
-        _RUNNERS.add(runner)
-        runner.add_done_callback(_RUNNERS.discard)
+    @bot.on_callback_query(filters.regex(r"^dl_sel_"))
+    async def direct_selection_callback(_, query):
+        parts = query.data.split("_")
+        action, token = parts[2], parts[3]
+        pending = PENDING_SELECTION.get(token)
+        if not pending:
+            return await query.answer("Selection expired.", show_alert=True)
+        message, args, url, media_msg, mirror, created = pending
+        if time.time() - created > 60:
+            PENDING_SELECTION.pop(token, None)
+            return await query.answer("Selection expired.", show_alert=True)
+        if action == "close":
+            PENDING_SELECTION.pop(token, None)
+            await query.message.delete()
+            return await query.answer("Cancelled")
+        if action == "start":
+            PENDING_SELECTION.pop(token, None)
+            await query.message.delete()
+            _spawn_direct_task(message, args, url, media_msg, mirror=mirror)
+            return await query.answer("Started")
+        return await query.answer("Selection updated")

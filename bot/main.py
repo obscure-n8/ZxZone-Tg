@@ -50,6 +50,7 @@ async def register_menu_commands():
         BotCommand(f"stats{suffix}", "Installed packages and task limits"),
         BotCommand(f"status{suffix}", "Server status and active tasks"),
         BotCommand(f"leech{suffix}", "Leech direct link to Telegram"),
+        BotCommand(f"mirror{suffix}", "Mirror files to Google Drive"),
         BotCommand(f"ytdlleech{suffix}", "Leech M3U8/video via yt-dlp"),
         BotCommand(f"qbleech{suffix}", "Leech torrent/magnet via qBittorrent"),
         BotCommand(f"usetting{suffix}", "User preferences & thumbnail"),

@@ -9,6 +9,7 @@ import re
 import shutil
 import time
 import uuid
+import random
 from pathlib import Path
 
 import yt_dlp
@@ -27,9 +28,26 @@ from bot.modules.user_settings import THUMB_DIR
 from bot.helper.services.qbt_manager import QBT
 from bot.helper.status import status_manager
 from bot.helper.uploaders.upload_utils import make_upload_reply_anchor, send_task_completed, send_task_failed, safe_name, send_with_optional_reply
+from bot.helper.uploaders.gdrive_uploader import upload_to_gdrive
+from bot.helper.tasks.task_progress import TaskProgress
+from bot.helper.files.user_files import user_token_path, GLOBAL_TOKEN, ROOT_TOKEN, GLOBAL_ACCOUNTS_DIR
 
 _RUNNERS = set()  # strong references to running tasks
 PENDING_YTDL = {}
+PENDING_QBT_SELECTION = {}
+
+
+def _mirror_configured(uid: int, user_data: dict) -> bool:
+    has_gdrive = bool(user_data.get("gdrive_id") or ZxConfig.GDRIVE_ID or ZxConfig.CLOUD_FOLDER_ID)
+    has_auth = (
+        os.path.isfile(user_token_path(uid))
+        or os.path.isfile(GLOBAL_TOKEN)
+        or os.path.isfile(ROOT_TOKEN)
+        or (os.path.isdir(GLOBAL_ACCOUNTS_DIR) and any(
+            name.lower().endswith(".json") for name in os.listdir(GLOBAL_ACCOUNTS_DIR)
+        ))
+    )
+    return has_gdrive and has_auth
 
 
 async def _status(
@@ -77,7 +95,40 @@ async def _upload_result(task, file_path, start_time, mode):
     upload_source = task.get("upload_source_message") or message.reply_to_message or message
     uid = message.from_user.id if message.from_user else 0
     user_data = DbManager.get_user_data(uid)
+    if task.get("select"):
+        user_data = dict(user_data)
+        user_data["upload_as_media"] = True
     file_path = _apply_leech_affixes(file_path, user_data)
+    if mode.startswith("Mirror") or task.get("destination") == "gdrive":
+        task["destination"] = "gdrive"
+        task["stage"] = "Uploading to GDrive"
+        await _status(
+            task, file_name=os.path.basename(file_path), pct=0, stage_status="Uploading to GDrive",
+            done_size="0 B", total_size=format_size(os.path.getsize(file_path)),
+            speed="0 B", eta="Calculating",
+        )
+        uploaded_items, parent_id = await upload_to_gdrive(
+            [file_path],
+            uid=uid,
+            user_data=user_data,
+            reporter=TaskProgress(task),
+            destination_name=os.path.basename(file_path),
+        )
+        size = os.path.getsize(file_path)
+        task["uploaded_size"] = size
+        task["uploaded_names"] = [os.path.basename(file_path)]
+        links = [item.get("webViewLink") for item in uploaded_items if item.get("webViewLink")]
+        index_base = ZxConfig.INDEX_URL or ZxConfig.DIRECT_INDEX_URL
+        index_link = f"{index_base.rstrip('/')}/{parent_id}" if index_base else ""
+        text = (
+            "◈ <b>Google Drive Upload Complete</b>\n────────────────────────\n"
+            f"├ Name : <code>{safe_name(os.path.basename(file_path))}</code>\n"
+            f"├ Size : {format_size(size)}\n"
+            f"├ Drive : {links[0] if links else 'Uploaded'}\n"
+            + (f"└ Index : {index_link}" if index_link else "")
+        )
+        await message.reply_text(text)
+        return
     uploader = ZxClient.user if (ZxConfig.USER_TRANSMISSION and ZxClient.user) else ZxClient.bot
     target = uid if (ZxConfig.BOT_PM and uid) else _target_chat(message, user_data)
     split_size = task_split_size(user_data, None, uploader)
@@ -208,7 +259,7 @@ async def _run_ytdlp(task, url, quality, custom_name=None):
             "format": quality,
             "outtmpl": os.path.join(folder, "%(title).150B.%(ext)s"),
             "merge_output_format": "mkv",
-            "noplaylist": True,
+            "noplaylist": not task.get("select"),
             "progress_hooks": [hook],
             "quiet": True,
             "no_warnings": True,
@@ -216,6 +267,8 @@ async def _run_ytdlp(task, url, quality, custom_name=None):
         }
         if os.path.isfile(cookie_file):
             opts["cookiefile"] = cookie_file
+        elif os.path.isfile(os.path.abspath("cookies.txt")):
+            opts["cookiefile"] = os.path.abspath("cookies.txt")
         with yt_dlp.YoutubeDL(opts) as ydl:
             info = ydl.extract_info(url, download=True)
             return ydl.prepare_filename(info)
@@ -238,7 +291,10 @@ async def _run_ytdlp(task, url, quality, custom_name=None):
     ok, reason = check_storage_and_limit(os.path.getsize(path), ZxConfig.YTDLP_LIMIT)
     if not ok:
         raise RuntimeError(reason)
-    await _upload_result(task, path, started, "Leech (yt-dlp)")
+    await _upload_result(
+        task, path, started,
+        "Mirror (yt-dlp)" if task.get("destination") == "gdrive" else "Leech (yt-dlp)",
+    )
 
 
 async def _run_qbt(task, magnet_or_url, custom_name=None):
@@ -329,10 +385,13 @@ async def _run_qbt_inner(task, client, magnet_or_url, custom_name=None):
         if task.get("cancelled"):
             raise asyncio.CancelledError
         task["file_name"] = os.path.basename(path)
-        await _upload_result(task, path, started, "Leech (qBittorrent)")
+        await _upload_result(
+            task, path, started,
+            "Mirror (qBittorrent)" if task.get("destination") == "gdrive" else "Leech (qBittorrent)",
+        )
 
 
-async def _start_task(message, kind, source, quality=None, custom_name=None):
+async def _start_task(message, kind, source, quality=None, custom_name=None, mirror=False, select=False):
     gid = f"zx{uuid.uuid4().hex[:7]}"
     folder = os.path.abspath(os.path.join("downloads", gid))
     user = message.from_user
@@ -341,10 +400,11 @@ async def _start_task(message, kind, source, quality=None, custom_name=None):
     task = {
         "gid": gid, "chat_id": message.chat.id, "folder": folder,
         "source_message": message, "cancelled": False,
+        "select": select,
         "runner": asyncio.current_task(), "file_name": initial_name,
         "user_mention": user_mention,
         "engine_kind": "ytdlp" if kind == "yt-dlp" else "qbit",
-        "is_torrent": kind != "yt-dlp", "destination": "leech",
+        "is_torrent": kind != "yt-dlp", "destination": "gdrive" if mirror else "leech",
         "mode": "#ytdlleech" if kind == "yt-dlp" else "#qbleech",
         "stage": f"Initializing {kind}", "total_size": "Unknown",
         "uploaded_size": 0, "uploaded_names": [], "started_at": time.time(),
@@ -393,12 +453,19 @@ def load_advanced_leech_handlers():
     bot = ZxClient.bot
     suffix = ZxConfig.CMD_SUFFIX
 
-    @bot.on_message(filters.command([f"ytdlleech{suffix}", "yl"]))
+    @bot.on_message(filters.command([f"ytdlleech{suffix}", "yl", f"ytdlmirror{suffix}", "ym"]))
     async def ytdl_command(_, message):
         if not is_authorized(message):
             return await message.reply_text("Unauthorized user/chat.")
         if ZxConfig.DISABLE_LEECH or ZxConfig.DISABLE_YTDLP:
             return await message.reply_text("yt-dlp leech is disabled by owner.")
+        mirror = bool(message.command and message.command[0].startswith(("ym", "ytdlmirror")))
+        uid = message.from_user.id if message.from_user else 0
+        if mirror and not _mirror_configured(uid, DbManager.get_user_data(uid)):
+            return await message.reply_text(
+                "◈ <b>Google Drive Not Configured</b>\n"
+                "└ Set token.pickle or gdrive_id in /usetting."
+            )
         args = message.text.split(maxsplit=1)
         if len(args) < 2 and message.reply_to_message:
             replied = message.reply_to_message.text or message.reply_to_message.caption or ""
@@ -408,6 +475,8 @@ def load_advanced_leech_handlers():
         if len(args) < 2:
             return await message.reply_text(f"Usage: <code>/ytdlleech{suffix} M3U8_URL [-n filename.mkv]</code>")
         raw = args[1].strip()
+        select = bool(re.search(r"(?<!\S)-s(?!\S)", raw))
+        raw = re.sub(r"(?<!\S)-s(?!\S)", "", raw).strip()
         custom = None
         match = re.search(r"\s+-n\s+(.+)$", raw)
         if match:
@@ -422,13 +491,17 @@ def load_advanced_leech_handlers():
             if not heights:
                 heights = [0]
             token = uuid.uuid4().hex[:8]
-            PENDING_YTDL[token] = (message, raw, custom, time.time())
+            PENDING_YTDL[token] = (message, raw, custom, time.time(), mirror, select)
             rows = []
             for h in heights[:8]:
                 label = f"{h}p" if h else "Best available"
                 fmt = f"bestvideo[height<={h}]+bestaudio/best[height<={h}]" if h else "best"
                 rows.append([InlineKeyboardButton(label, callback_data=f"adv_quality_{token}_{h}")])
-            await message.reply_text(f"◈ <b>Choose video quality</b>\n└ <code>{info.get('title','M3U8 stream')[:100]}</code>",
+            pin = f"{random.randint(1000, 9999)}"
+            await message.reply_text(
+                                     f"◈ <b>Choose video quality</b>\n"
+                                     f"├ Pincode : <code>{pin}</code>\n"
+                                     f"└ <code>{info.get('title','M3U8 stream')[:100]}</code>",
                                      reply_markup=InlineKeyboardMarkup(rows))
         except Exception as exc:
             await message.reply_text(f"Could not read stream formats: <code>{str(exc)[:500]}</code>")
@@ -440,7 +513,9 @@ def load_advanced_leech_handlers():
         pending = PENDING_YTDL.pop(token, None)
         if not pending:
             return await query.answer("Selection expired. Send the command again.", show_alert=True)
-        source_message, url, custom, created = pending
+        source_message, url, custom, created, *extra = pending
+        mirror = bool(extra[0]) if extra else False
+        select = bool(extra[1]) if len(extra) > 1 else False
         if time.time() - created > 600:
             return await query.answer("Selection expired", show_alert=True)
         quality = f"bestvideo[height<={height}]+bestaudio/best[height<={height}]" if height else "best"
@@ -449,14 +524,21 @@ def load_advanced_leech_handlers():
             await query.message.delete()  # the status message takes over
         except Exception:
             pass
-        _spawn(_start_task(source_message, "yt-dlp", url, quality, custom))
+        _spawn(_start_task(source_message, "yt-dlp", url, quality, custom, mirror=mirror, select=select))
 
-    @bot.on_message(filters.command([f"qbleech{suffix}", "ql"]))
+    @bot.on_message(filters.command([f"qbleech{suffix}", "ql", f"qbmirror{suffix}", "qm"]))
     async def qb_command(_, message):
         if not is_authorized(message):
             return await message.reply_text("Unauthorized user/chat.")
         if ZxConfig.DISABLE_LEECH or ZxConfig.DISABLE_TORRENTS:
             return await message.reply_text("Torrent leech is disabled by owner.")
+        mirror = bool(message.command and message.command[0].startswith(("qm", "qbmirror")))
+        uid = message.from_user.id if message.from_user else 0
+        if mirror and not _mirror_configured(uid, DbManager.get_user_data(uid)):
+            return await message.reply_text(
+                "◈ <b>Google Drive Not Configured</b>\n"
+                "└ Set token.pickle or gdrive_id in /usetting."
+            )
         args = message.text.split(maxsplit=1)
         if len(args) < 2 and message.reply_to_message:
             replied = message.reply_to_message.text or message.reply_to_message.caption or ""
@@ -466,6 +548,8 @@ def load_advanced_leech_handlers():
         if len(args) < 2:
             return await message.reply_text(f"Usage: <code>/qbleech{suffix} MAGNET_LINK_OR_TORRENT_URL [-n filename]</code>")
         raw = args[1].strip()
+        select = bool(re.search(r"(?<!\S)-s(?!\S)", raw))
+        raw = re.sub(r"(?<!\S)-s(?!\S)", "", raw).strip()
         custom = None
         match = re.search(r"\s+-n\s+(.+)$", raw)
         if match:
@@ -473,4 +557,39 @@ def load_advanced_leech_handlers():
             raw = raw[:match.start()].strip()
         if not (raw.startswith("magnet:?") or raw.startswith("http://") or raw.startswith("https://")):
             return await message.reply_text("Provide a valid magnet link or torrent URL.")
-        _spawn(_start_task(message, "qBittorrent", raw, custom_name=custom))
+        if select:
+            token = uuid.uuid4().hex[:8]
+            pin = f"{random.randint(1000, 9999)}"
+            PENDING_QBT_SELECTION[token] = (message, raw, custom, mirror, time.time())
+            rows = [
+                [InlineKeyboardButton("✅ Torrent", callback_data=f"qbt_sel_start_{token}")],
+                [InlineKeyboardButton("Done / Start", callback_data=f"qbt_sel_start_{token}")],
+                [InlineKeyboardButton("Close / Cancel", callback_data=f"qbt_sel_close_{token}")],
+            ]
+            await message.reply_text(
+                f"◈ <b>Interactive Torrent Selection</b>\n────────────────────────\n"
+                f"├ Pincode : <code>{pin}</code>\n└ Source : <code>{raw[:100]}</code>",
+                reply_markup=InlineKeyboardMarkup(rows),
+            )
+            return
+        _spawn(_start_task(message, "qBittorrent", raw, custom_name=custom, mirror=mirror, select=select))
+
+    @bot.on_callback_query(filters.regex(r"^qbt_sel_"))
+    async def qbt_selection_callback(_, query):
+        parts = query.data.split("_")
+        action, token = parts[2], parts[3]
+        pending = PENDING_QBT_SELECTION.get(token)
+        if not pending:
+            return await query.answer("Selection expired.", show_alert=True)
+        message, raw, custom, mirror, created = pending
+        if time.time() - created > 60:
+            PENDING_QBT_SELECTION.pop(token, None)
+            return await query.answer("Selection expired.", show_alert=True)
+        if action == "close":
+            PENDING_QBT_SELECTION.pop(token, None)
+            await query.message.delete()
+            return await query.answer("Cancelled")
+        PENDING_QBT_SELECTION.pop(token, None)
+        await query.message.delete()
+        _spawn(_start_task(message, "qBittorrent", raw, custom_name=custom, mirror=mirror, select=True))
+        return await query.answer("Started")
