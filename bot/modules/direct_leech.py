@@ -76,9 +76,8 @@ def _find_source(message, args: LeechArgs):
     return "", None
 
 
-async def _extract_all(path: str, out_dir: str, password: str, on_percent):
+async def _extract_all(path: str, out_dir: str, password: str, on_percent, check):
     """Extract one archive, or every archive inside a downloaded folder."""
-    check = _size_guard(ZxConfig.EXTRACT_LIMIT)
     if os.path.isfile(path):
         if not is_archive(path):
             raise RuntimeError("-e needs an archive (zip, rar, 7z, tar, ...).")
@@ -114,11 +113,19 @@ async def _process_and_upload(message, args, url, media_msg, task, reporter, roo
     work_dir = os.path.join(root, "work")  # thumbnails; never uploaded as content
     os.makedirs(dl_dir, exist_ok=True)
 
+    work = {"extract": 0, "zip": 0}  # byte totals, so the card can show Done and ETA
+
     async def extracting(percent):
-        await reporter.update("Extracting", percent, percent_only=True, engine="7z")
+        await reporter.update("Extracting", percent, work["extract"], percent_only=True)
 
     async def archiving(percent):
-        await reporter.update("Archiving", percent, percent_only=True, engine="7z")
+        await reporter.update("Zipping", percent, work["zip"], percent_only=True)
+
+    extract_guard = _size_guard(ZxConfig.EXTRACT_LIMIT)
+
+    def track_extract(size):
+        work["extract"] = size
+        extract_guard(size)
 
     # 1. Download (a folder link gives a folder path)
     kind = None
@@ -147,8 +154,8 @@ async def _process_and_upload(message, args, url, media_msg, task, reporter, roo
 
     # 2. Extract
     if args.extract:
-        await reporter.update("Extracting", 0, percent_only=True, engine="7z")
-        await _extract_all(path, out_dir, args.unzip_password, extracting)
+        await reporter.update("Extracting", 0, 0, percent_only=True)
+        await _extract_all(path, out_dir, args.unzip_password, extracting, track_extract)
         shutil.rmtree(dl_dir, ignore_errors=True)
         files = list_files(out_dir)
         if not files:
@@ -187,7 +194,8 @@ async def _process_and_upload(message, args, url, media_msg, task, reporter, roo
         _size_guard(ZxConfig.ARCHIVE_LIMIT)(size)
         limit = split_size(user_data, None, get_uploader())
         task["file_name"] = display = archive_name
-        await reporter.update("Archiving", 0, percent_only=True, engine="7z")
+        work["zip"] = size
+        await reporter.update("Zipping", 0, size, percent_only=True)
         files = await create_archive(
             content, os.path.join(pack_dir, archive_name), args.zip_password,
             volume_size=limit if size > limit - 16 * 1024 * 1024 else 0,  # leave room for headers
@@ -282,7 +290,7 @@ def load_leech_handlers():
         task = {
             "gid": gid, "chat_id": message.chat.id, "cancelled": False,
             "file_name": file_name, "user_mention": user_mention,
-            "engine_name": "Telegram" if media_msg else "Direct",
+            "engine_kind": "aria2", "destination": "leech",
             "mode": "#Leech", "started_at": time.time(),
             "stage": "Initializing", "source_message": message,
         }

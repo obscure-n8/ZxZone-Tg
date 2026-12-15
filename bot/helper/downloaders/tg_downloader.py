@@ -40,7 +40,7 @@ async def download_telegram_media(message, destination: str, reporter) -> str:
         # wzgram only stops a transfer on StopTransmission; other errors are just logged.
         if reporter.cancelled:
             raise StopTransmission
-        await reporter.update("Downloading", current, total, engine="Telegram")
+        await reporter.update("Downloading", current, total)
 
     path = await message.download(file_name=destination, progress=on_progress)
     if reporter.cancelled:

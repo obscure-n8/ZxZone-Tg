@@ -35,14 +35,12 @@ PENDING_YTDL = {}
 async def _status(
     task, *, file_name=None, pct=0, stage_status="Working",
     done_size="0 B", total_size="0 B", speed="0 B", eta="Calculating",
-    engine_name=None,
 ):
     """Store progress; status_manager displays it."""
     task.update(
         file_name=file_name or task.get("file_name") or "Preparing task",
         stage=stage_status, pct=pct, done_size=done_size, total_size=total_size,
         speed=speed, eta=eta,
-        engine_name=engine_name or task.get("engine_name", "Direct"),
     )
 
 
@@ -84,10 +82,13 @@ async def _upload_result(task, file_path, start_time, mode):
     target = uid if (ZxConfig.BOT_PM and uid) else _target_chat(message, user_data)
     split_size = task_split_size(user_data, None, uploader)
     source_size = os.path.getsize(file_path)
+    # video splits use ffmpeg; anything else is a raw split, labelled 7z
+    split_as_video = user_data.get("upload_as_media", ZxConfig.UPLOAD_AS_MEDIA) and is_video(file_path)
+    task["split_tool"] = "ffmpeg" if split_as_video else "7z"
     await _status(
         task, file_name=os.path.basename(file_path), pct=0, stage_status="Splitting",
         done_size="0 B", total_size=format_size(source_size), speed="0 B",
-        eta="Calculating", engine_name=task["engine_name"],
+        eta="Calculating",
     )
     split_started = time.time()
     split_last_update = [0.0]
@@ -101,7 +102,7 @@ async def _upload_result(task, file_path, start_time, mode):
         await _status(
             task, file_name=os.path.basename(file_path), pct=current * 100 / total if total else 0,
             stage_status="Splitting", done_size=format_size(current), total_size=format_size(total),
-            speed=format_size(speed), eta="Calculating", engine_name=task["engine_name"],
+            speed=format_size(speed), eta="Calculating",
         )
     as_media = user_data.get("upload_as_media", ZxConfig.UPLOAD_AS_MEDIA)
     if as_media and is_video(file_path) and source_size > split_size:
@@ -142,7 +143,6 @@ async def _upload_result(task, file_path, start_time, mode):
                     stage_status="Uploading",
                     done_size=format_size(overall_done), total_size=format_size(overall_total),
                     speed=format_size(speed), eta=format_time(remaining / speed if speed else 0),
-                    engine_name="Telegram",
                 )
         if as_media and is_video(part):
             duration, width, height = await get_media_info(part)
@@ -173,11 +173,9 @@ async def _run_ytdlp(task, url, quality, custom_name=None):
     folder = task["folder"]
     os.makedirs(folder, exist_ok=True)
     started = time.time()
-    task["engine_name"] = "yt-dlp"
     await _status(
         task, file_name=task["file_name"], pct=0, stage_status="Downloading",
         done_size="0 B", total_size="Unknown", speed="0 B", eta="Calculating",
-        engine_name="yt-dlp",
     )
     loop = asyncio.get_running_loop()
     last_edit = [0.0]
@@ -200,7 +198,6 @@ async def _run_ytdlp(task, url, quality, custom_name=None):
             done_size=format_size(downloaded),
             total_size=format_size(total) if total else "Unknown",
             speed=format_size(speed), eta=format_time(eta),
-            engine_name="yt-dlp",
         )
         asyncio.run_coroutine_threadsafe(coro, loop)
 
@@ -258,11 +255,9 @@ async def _run_qbt_inner(task, client, magnet_or_url, custom_name=None):
     folder = task["folder"]
     os.makedirs(folder, exist_ok=True)
     started = time.time()
-    task["engine_name"] = "qBittorrent"
     await _status(
         task, file_name=task["file_name"], pct=0, stage_status="Connecting to qBittorrent",
         done_size="0 B", total_size="Unknown", speed="0 B", eta="Calculating",
-        engine_name="qBittorrent",
     )
     if task.get("cancelled"):
         raise asyncio.CancelledError
@@ -308,7 +303,6 @@ async def _run_qbt_inner(task, client, magnet_or_url, custom_name=None):
             task, file_name=t.name, pct=pct, stage_status=f"Downloading ({state})",
             done_size=format_size(downloaded), total_size=format_size(total),
             speed=format_size(speed), eta=format_time(eta),
-            engine_name="qBittorrent",
         )
         if pct >= 99.99 and getattr(t, "amount_left", 0) == 0:
             break
@@ -344,12 +338,13 @@ async def _start_task(message, kind, source, quality=None, custom_name=None):
     user = message.from_user
     user_mention = user.mention if user else "User"
     initial_name = custom_name or ("M3U8 stream" if kind == "yt-dlp" else "Torrent")
-    engine = "yt-dlp" if kind == "yt-dlp" else "qBittorrent"
     task = {
         "gid": gid, "chat_id": message.chat.id, "folder": folder,
         "source_message": message, "cancelled": False,
         "runner": asyncio.current_task(), "file_name": initial_name,
-        "user_mention": user_mention, "engine_name": engine,
+        "user_mention": user_mention,
+        "engine_kind": "ytdlp" if kind == "yt-dlp" else "qbit",
+        "is_torrent": kind != "yt-dlp", "destination": "leech",
         "mode": "#ytdlleech" if kind == "yt-dlp" else "#qbleech",
         "stage": f"Initializing {kind}", "total_size": "Unknown",
         "uploaded_size": 0, "uploaded_names": [], "started_at": time.time(),

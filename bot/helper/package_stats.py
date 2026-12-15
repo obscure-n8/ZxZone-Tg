@@ -68,24 +68,45 @@ def get_package_versions():
             or _binary_version("7zz", ["--help"], r"7-Zip(?: \(a\))? ([^\s]+)"),
         "Aiohttp": _dist_version("aiohttp"),
         "Google API": _dist_version("google-api-python-client"),
-        "Mega CMD": _binary_version("mega-version", [], r"([0-9]+(?:\.[0-9A-Za-z+-]+)+)")
-            or _binary_version("mega-cmd", ["--version"], r"([0-9]+(?:\.[0-9A-Za-z+-]+)+)"),
+        "Megatools": _binary_version("megadl", ["--version"], r"([0-9]+(?:\.[0-9]+)+)"),
     }
 
 
-def version_label(name):
-    aliases = {
-        "Telegram": ("ZxZonegram", "Telegram"),
-        "Direct": ("Aiohttp", "Direct"),
-        "HTTP": ("Aiohttp", "HTTP"),
-    }
-    key, display = aliases.get(name, (name, name))
-    version = get_package_versions().get(key, "")
-    if not version:
-        return display
-    if name in ("Telegram", "Direct", "HTTP"):
-        return f"{display} ({key} v{version})"
-    return f"{display} v{version}"
+# engine kind -> (label shown on the status card, key in get_package_versions)
+_ENGINES = {
+    "aria2": ("Aria2", "aria2"),
+    "mega": ("Mega", "Megatools"),
+    "ytdlp": ("Yt-dlp", "yt-dlp"),
+    "qbit": ("qBit", "qBittorrent"),
+    "ffmpeg": ("FFmpeg", "ffmpeg"),
+    "7z": ("7z", "7z"),
+}
+
+
+def _clean_version(version: str) -> str:
+    """'7:7.1.3-0+deb13u1' -> '7.1.3'. Calendar versions such as 2025.01.15 stay as they are."""
+    match = re.match(r"(?:\d+:)?(\d+(?:\.\d+)+)", version or "")
+    return match.group(1) if match else (version or "")
+
+
+def engine_label(kind: str) -> str:
+    """'Aria2 v1.37.0'. Without a detectable version, just the name."""
+    name, key = _ENGINES[kind]
+    version = _clean_version(get_package_versions().get(key, ""))
+    return f"{name} v{version}" if version else name
+
+
+def task_engine_label(task: dict) -> str:
+    """Engine shown on a status card. The stage decides, so every task looks the same."""
+    stage = str(task.get("stage", "")).lower()
+    if "upload" in stage:
+        return "Telegram"  # never a client library name or version
+    if "split" in stage:
+        return engine_label("7z" if task.get("split_tool") == "7z" else "ffmpeg")
+    if any(word in stage for word in ("extract", "zipping", "archiv", "compress")):
+        return engine_label("7z")
+    kind = task.get("engine_kind", "aria2")
+    return engine_label(kind if kind in _ENGINES else "aria2")
 
 
 def package_stats_text():

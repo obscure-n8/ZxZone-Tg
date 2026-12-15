@@ -218,7 +218,7 @@ async def _api_download(creds, file_id, key, dest, reporter, check_size) -> str:
                         raise asyncio.CancelledError
                     status, finished = await asyncio.to_thread(downloader.next_chunk, num_retries=3)
                     current = done + (status.resumable_progress if status else 0)
-                    await reporter.update("Downloading", min(current, total or current), total, engine="GDrive API")
+                    await reporter.update("Downloading", min(current, total or current), total)
         done += os.path.getsize(path)
     check_size(done)
     return root if is_folder else path
@@ -246,7 +246,7 @@ async def _public_folder(file_id, dest, session, reporter, check_size) -> str:
         for e in entries
     ]
     return await download_files(
-        Resolved(files, f"drive_{file_id}"), dest, session, reporter, check_size, engine="GDrive"
+        Resolved(files, f"drive_{file_id}"), dest, session, reporter, check_size
     )
 
 
@@ -257,7 +257,7 @@ async def _public_download(file_id, key, kind, dest, session, reporter, check_si
         try:
             return await download_files(
                 Resolved([RemoteFile(_public_url(file_id, key, kind))]), dest, session,
-                reporter, check_size, engine="GDrive", fallback=f"drive_{file_id}",
+                reporter, check_size, fallback=f"drive_{file_id}",
             )
         except NotAFileError:
             if kind != "unknown":

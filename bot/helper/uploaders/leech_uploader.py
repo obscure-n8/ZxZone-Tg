@@ -94,6 +94,8 @@ async def upload_files(files, *, message, user_data, reporter, work_dir, source_
         if os.path.getsize(path) <= limit:
             parts = [path]
         else:
+            # video splits use ffmpeg; anything else is a raw split, labelled 7z
+            reporter.task["split_tool"] = "ffmpeg" if (as_media and is_video(path)) else "7z"
             await reporter.update("Splitting", 0, os.path.getsize(path))
             if as_media and is_video(path):
                 parts = await split_video_media(path, limit, split_progress, equal_splits)
@@ -110,13 +112,13 @@ async def upload_files(files, *, message, user_data, reporter, work_dir, source_
             async def on_progress(current, _total, done_before=uploaded):
                 if reporter.cancelled:
                     raise StopTransmission
-                await reporter.update(label, min(total, done_before + current), total, engine="Telegram")
+                await reporter.update(label, min(total, done_before + current), total)
 
             common = dict(
                 chat_id=target, caption=safe_name(name),
                 progress=on_progress, reply_to_message_id=reply_id,
             )
-            await reporter.update(label, uploaded, total, engine="Telegram")
+            await reporter.update(label, uploaded, total)
 
             if as_media and source_kind == "voice":
                 duration = (await get_media_info(part))[0]

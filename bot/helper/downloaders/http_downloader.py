@@ -61,7 +61,7 @@ def unique_path(folder: str, name: str) -> str:
 
 
 async def download_files(resolved, dest: str, session, reporter, check_size,
-                         engine: str = "Direct", fallback: str = "zx_file") -> str:
+                         fallback: str = "zx_file") -> str:
     """Return the downloaded file's path, or the folder's path for folder links."""
     root = safe_join(dest, resolved.folder) if resolved.folder else dest
     os.makedirs(root, exist_ok=True)
@@ -110,7 +110,7 @@ async def download_files(resolved, dest: str, session, reporter, check_size,
                     if done - checked >= 100 * 1024 * 1024:  # sizes may be unknown or wrong
                         check_size(done)
                         checked = done
-                    await reporter.update("Downloading", done, total, engine=engine)
+                    await reporter.update("Downloading", done, total)
             if length and not resp.headers.get("Content-Encoding") and received != length:
                 raise RuntimeError(f"Incomplete download: {name}")
     check_size(done)

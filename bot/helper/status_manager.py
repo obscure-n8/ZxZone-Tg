@@ -115,6 +115,7 @@ async def _repost(chat_id: int):
 
 async def add(task: dict, source):
     """Register a task and move the chat's status message to the bottom."""
+    task.setdefault("started_at", time.time())  # the card's "Past" line
     TASKS[task["gid"]] = task
     _state(task["chat_id"]).source = source
     # Shielded: cancelling the task mid-send must not leave an untracked message.

@@ -8,11 +8,12 @@ import psutil
 from wzgram.types import InlineKeyboardMarkup, InlineKeyboardButton
 
 from bot import bot_start_time
-from bot.helper.utils import format_size, get_progress_bar
-from bot.helper.package_stats import version_label
+from bot.helper.package_stats import task_engine_label
+from bot.helper.utils import format_size, format_time
 
 STATUS_LIMIT = 3  # tasks per page
 _NAME_LIMIT = 120  # keeps a full page well under Telegram's 4096 characters
+_BAR_LENGTH = 12
 _LINE = "────────────────────────\n"
 
 
@@ -31,27 +32,49 @@ def page_count(total_tasks: int) -> int:
     return max(1, math.ceil(total_tasks / STATUS_LIMIT))
 
 
-def _task_block(number: int, task: dict) -> str:
+def progress_bar(pct: float) -> str:
+    filled = max(0, min(_BAR_LENGTH, int(pct * _BAR_LENGTH // 100)))
+    return "⬤" * filled + "○" * (_BAR_LENGTH - filled)
+
+
+def _task_block(number: int, task: dict, now: float) -> str:
     pct = max(0.0, min(100.0, float(task.get("pct") or 0)))
     name = str(task.get("file_name") or "Preparing task")
     if len(name) > _NAME_LIMIT:
         name = name[:_NAME_LIMIT - 1] + "…"
-    return (
-        f"{number}. <code>{html.escape(name)}</code>\n"
-        f"┌ [{get_progress_bar(pct)}] {pct:.2f}%\n"
-        f"├ Status  : {task.get('stage', 'Initializing')}\n"
-        f"├ Size    : {task.get('done_size', '0 B')} / {task.get('total_size', 'Unknown')}\n"
-        f"├ Speed   : {task.get('speed', '0 B')}/s | ETA: {task.get('eta', 'Calculating')}\n"
-        f"├ Engine  : {version_label(task.get('engine_name', 'Direct'))} | User: {task.get('user_mention', 'User')}\n"
-        f"└ Stop    : /cancel_{task['gid']}\n\n"
-    )
+    mode = "GDrive" if task.get("destination") == "gdrive" else "Leech"
+    past = format_time(now - task.get("started_at", now))
+
+    lines = [
+        f"{number}. <code>{html.escape(name)}</code>",
+        f"╭ [{progress_bar(pct)}] {pct:.2f}%",
+        f"├ Status   : {html.escape(str(task.get('stage', 'Initializing')))}....",
+        f"├ Done     : {task.get('done_size', '0.00 B')}",
+        f"├ Total    : {task.get('total_size', 'Unknown')}",
+        f"├ Speed    : {task.get('speed', '0.00 B')}/s",
+        f"├ ETA      : {task.get('eta', '0s')}",
+        f"├ Past     : {past}",
+    ]
+    if task.get("is_torrent"):
+        seeders, leechers = task.get("seeders"), task.get("leechers")
+        lines.append(
+            f"├ Seeders  : {0 if seeders is None else seeders} | "
+            f"Leechers : {0 if leechers is None else leechers}"
+        )
+    lines += [
+        f"├ Engine   : {html.escape(task_engine_label(task))}",
+        f"├ User     : {task.get('user_mention', 'User')}",
+        f"├ Mode     : #{mode}",
+        f"╰ Cancel : /cancel_{task['gid']}",
+    ]
+    return "\n".join(lines) + "\n\n"
 
 
 def build_status_text(tasks: list, page: int) -> str:
     """Render one page (0-based) of a chat's tasks. Numbering continues across pages."""
-    first = page * STATUS_LIMIT
-    blocks = "".join(
-        _task_block(number, task)
+    first, now = page * STATUS_LIMIT, time.time()
+    cards = "".join(
+        _task_block(number, task, now)
         for number, task in enumerate(tasks[first:first + STATUS_LIMIT], start=first + 1)
     )
     try:
@@ -60,15 +83,15 @@ def build_status_text(tasks: list, page: int) -> str:
         free_disk = "N/A"
     return (
         "◈ <b>ZxZone Cloud Engine</b>\n"
-        f"{_LINE}{blocks}{_LINE}"
-        f"• TASKS: {len(tasks)}\n"
-        f"• CPU : {psutil.cpu_percent()}% | RAM : {psutil.virtual_memory().percent}% | FREE : {free_disk}\n"
-        f"• UPTIME: {format_uptime()}"
+        f"{_LINE}{cards}"
+        "⌬ <b>Bot Stats</b>\n\n"
+        f"◈ Cpu: {psutil.cpu_percent()}% | Ram: {psutil.virtual_memory().percent}%\n"
+        f"◈ Free: {free_disk} | Up: {format_uptime()}"
     )
 
 
 def status_keyboard(page: int, pages: int) -> InlineKeyboardMarkup:
-    refresh = InlineKeyboardButton("🔄 Refresh", callback_data="zx_status_refresh")
+    refresh = InlineKeyboardButton("Refresh", callback_data="zx_status_refresh")
     if pages <= 1:
         return InlineKeyboardMarkup([[refresh]])
     return InlineKeyboardMarkup([

@@ -11,7 +11,7 @@ from bot import bot_start_time
 from bot.core.config_manager import ZxConfig
 from bot.core.zx_client import ZxClient
 from bot.helper import status_manager
-from bot.helper.package_stats import package_stats_text, task_limits_text, version_label
+from bot.helper.package_stats import package_stats_text, task_engine_label, task_limits_text
 from bot.helper.utils import format_size, format_time
 
 
@@ -48,7 +48,7 @@ def _system_status_text():
             lines.append(
                 f"{index}. <code>{name[:100]}</code>\n"
                 f"├ Stage: {stage}\n"
-                f"├ Engine: {html.escape(version_label(task.get('engine_name', 'Direct')))}\n"
+                f"├ Engine: {html.escape(task_engine_label(task))}\n"
                 f"├ Progress: <code>{float(task.get('pct') or 0):.1f}%</code>\n"
                 f"└ User: {user}"
             )

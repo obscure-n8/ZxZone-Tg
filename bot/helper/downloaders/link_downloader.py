@@ -11,8 +11,6 @@ _LIMITS = {
     "gdrive": "CLOUD_LIMIT", "mega": "MEGA_LIMIT",
     "pixeldrain": "PIXELDRAIN_LIMIT", "gofile": "GOFILE_LIMIT",
 }
-_ENGINES = {"pixeldrain": "Pixeldrain", "mediafire": "MediaFire",
-            "gofile": "Gofile", "vikingfile": "VikingFile"}
 
 
 async def download_link(url, dest, *, uid, user_data, reporter, size_guard) -> str:
@@ -23,7 +21,7 @@ async def download_link(url, dest, *, uid, user_data, reporter, size_guard) -> s
     kind = link_type(url)
     limit = getattr(ZxConfig, _LIMITS.get(kind, "DIRECT_LIMIT")) or ZxConfig.DIRECT_LIMIT
     check_size = size_guard(limit)
-    await reporter.update("Resolving link", engine=_ENGINES.get(kind, "Direct"))
+    await reporter.update("Resolving link")
 
     if kind == "mega":
         return await download_mega(url, dest, reporter, check_size)
@@ -34,6 +32,6 @@ async def download_link(url, dest, *, uid, user_data, reporter, size_guard) -> s
             return await download_gdrive(url, dest, uid, session, reporter, check_size)
         resolved = await resolve(url, session, user_data)
         return await download_files(
-            resolved, dest, session, reporter, check_size, engine=_ENGINES.get(kind, "Direct"),
+            resolved, dest, session, reporter, check_size,
             fallback=f"zx_file_{reporter.task['gid']}",
         )

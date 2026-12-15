@@ -31,9 +31,8 @@ async def cancel_task(gid: str) -> bool:
     await status_manager.remove(gid)  # leaves the list immediately
     try:
         await task["source_message"].reply_text(
-            "◈ <b>ZxZone Task Cancelled</b>\n"
+            f"◈  Name   : <code>{safe_name(task.get('file_name'))}</code>\n"
             "────────────────────────\n"
-            f"┌ Name   : <code>{safe_name(task.get('file_name'))}</code>\n"
             f"├ GID    : <code>{gid}</code>\n"
             "├ Stage  : Removed from Status\n"
             f"└ User   : {task.get('user_mention', 'User')}"
