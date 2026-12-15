@@ -3,6 +3,8 @@ import re
 from bot.core.config_manager import ZxConfig
 from bot.core.db_manager import DbManager
 
+_AUTHORIZED_CHAT_IDS: set[int] = set()
+
 
 def _configured_ids(value) -> set[int]:
     if isinstance(value, (list, tuple, set)):
@@ -12,11 +14,38 @@ def _configured_ids(value) -> set[int]:
     return {int(item) for item in values if str(item).lstrip("-").isdigit()}
 
 
+def _message_id(value) -> int:
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return 0
+
+
+def update_authorized_chat(chat_id: int, authorized: bool) -> None:
+    """Persist an authorized chat when possible and retain it for this process."""
+    chat_id = _message_id(chat_id)
+    if not chat_id:
+        raise ValueError("A valid chat ID is required.")
+
+    bot_cfg = DbManager.get_bot_config()
+    auth_chats = _configured_ids(bot_cfg.get("auth_chats", []))
+    if authorized:
+        auth_chats.add(chat_id)
+        _AUTHORIZED_CHAT_IDS.add(chat_id)
+    else:
+        auth_chats.discard(chat_id)
+        _AUTHORIZED_CHAT_IDS.discard(chat_id)
+
+    DbManager.update_bot_config("auth_chats", sorted(auth_chats))
+
+
 def is_owner(user_id: int) -> bool:
-    return bool(user_id and ZxConfig.OWNER_ID and user_id == ZxConfig.OWNER_ID)
+    user_id = _message_id(user_id)
+    return bool(user_id and ZxConfig.OWNER_ID and user_id == _message_id(ZxConfig.OWNER_ID))
 
 
 def is_sudo(user_id: int) -> bool:
+    user_id = _message_id(user_id)
     return bool(user_id and user_id in _configured_ids(ZxConfig.SUDO_USERS))
 
 
@@ -25,6 +54,7 @@ def is_privileged(user_id: int) -> bool:
 
 
 def is_admin(user_id: int) -> bool:
+    user_id = _message_id(user_id)
     if is_privileged(user_id):
         return True
     if user_id in _configured_ids(ZxConfig.ADMIN_USERS):
@@ -34,24 +64,39 @@ def is_admin(user_id: int) -> bool:
 
 
 def is_authorized(message) -> bool:
-    user_id = message.from_user.id if message.from_user else 0
-    chat_id = message.chat.id
+    user_id = _message_id(message.from_user.id) if message.from_user else 0
+    chat_id = _message_id(message.chat.id)
 
     if is_privileged(user_id) or is_admin(user_id):
         return True
 
-    allowed_ids = _configured_ids(ZxConfig.ALLOWED_GROUPS)
-    if chat_id in allowed_ids or user_id in allowed_ids:
+    config_chat_ids = _configured_ids(ZxConfig.ALLOWED_GROUPS)
+    config_chat_ids.update(_configured_ids(ZxConfig.AUTHORIZED_CHATS))
+    config_user_ids = _configured_ids(ZxConfig.AUTHORIZED_USERS)
+    if user_id in config_user_ids or user_id in config_chat_ids:
         return True
 
     bot_cfg = DbManager.get_bot_config()
-    authorized_ids = set()
-    for key in ("auth_chats", "auth_users", "authorized_users"):
-        authorized_ids.update(_configured_ids(bot_cfg.get(key, [])))
-    if chat_id in authorized_ids or user_id in authorized_ids:
+    auth_ids = _configured_ids(bot_cfg.get("auth_chats", []))
+    authorized_chat_ids = _AUTHORIZED_CHAT_IDS | config_chat_ids | auth_ids
+    for key in ("auth_chats", "authorized_chats", "authorized_groups"):
+        authorized_chat_ids.update(_configured_ids(bot_cfg.get(key, [])))
+
+    authorized_user_ids = config_user_ids
+    authorized_user_ids.update(chat_id for chat_id in _AUTHORIZED_CHAT_IDS | auth_ids if chat_id > 0)
+    for key in ("auth_users", "authorized_users"):
+        authorized_user_ids.update(_configured_ids(bot_cfg.get(key, [])))
+
+    chat_type = str(getattr(message.chat, "type", "")).lower().rsplit(".", 1)[-1]
+    if chat_type in ("group", "supergroup"):
+        if chat_id in authorized_chat_ids:
+            return True
+
+    if user_id in authorized_user_ids:
         return True
 
     return False
+
 
 def check_storage_and_limit(file_size: int, limit_gb: float) -> tuple[bool, str]:
     free_bytes = shutil.disk_usage(".").free

@@ -8,7 +8,7 @@ from wzgram.types import InlineKeyboardMarkup, InlineKeyboardButton
 from bot.core.config_manager import ZxConfig
 from bot.core.db_manager import DbManager
 from bot.core.zx_client import ZxClient
-from bot.helper.security.security import is_privileged
+from bot.helper.security.security import is_privileged, update_authorized_chat
 from bot.helper.files.user_files import GLOBAL_TOKEN
 from bot.helper.downloaders.gdrive_downloader import load_token
 from wzgram.errors import FloodWait, MessageNotModified
@@ -255,24 +255,11 @@ def load_bsetting_handlers():
         else:
             target_id = message.chat.id
 
-        bot_cfg = DbManager.get_bot_config()
-        stored_auth = bot_cfg.get("auth_chats", [])
-        if not isinstance(stored_auth, (list, tuple, set)):
-            stored_auth = str(stored_auth or "").replace(",", " ").split()
-        auth_list = [
-            int(value) for value in stored_auth
-            if str(value).lstrip("-").isdigit()
-        ]
-
+        target_id = int(target_id)
+        update_authorized_chat(target_id, is_add)
         if is_add:
-            if target_id not in auth_list:
-                auth_list.append(target_id)
-                DbManager.update_bot_config("auth_chats", auth_list)
             status = f"Authorized ID: <code>{target_id}</code>"
         else:
-            if target_id in auth_list:
-                auth_list.remove(target_id)
-                DbManager.update_bot_config("auth_chats", auth_list)
             status = f"Removed Authorization: <code>{target_id}</code>"
 
         await message.reply_text(f"◈ <b>𝗭𝘅𝗭𝗼𝗻𝗲 𝗔𝗰𝗰𝗲𝘀𝘀 𝗖𝗼𝗻𝘁𝗿𝗼𝗹</b>\n────────────────────────\n└ {status}")

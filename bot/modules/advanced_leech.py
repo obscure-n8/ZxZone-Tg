@@ -27,7 +27,7 @@ from bot.helper.status import status_manager
 from bot.helper.uploaders.upload_utils import send_task_completed, send_task_failed, safe_name
 from bot.helper.uploaders.gdrive_uploader import upload_to_gdrive
 from bot.helper.tasks.task_progress import TaskProgress
-from bot.helper.uploaders.leech_uploader import delivery_keyboard, upload_files
+from bot.helper.uploaders.leech_uploader import upload_files
 from bot.helper.tasks.task_args import parse_leech_args
 from bot.helper.files.archive_utils import create_archive, extract_archive, is_archive, list_files
 from bot.helper.files.user_files import (
@@ -247,14 +247,12 @@ async def _upload_result(task, file_path, start_time, mode):
         return
     task.setdefault("uploaded_size", 0)
     task.setdefault("uploaded_names", [])
-    delivery = task.setdefault("delivery_info", {})
     uploaded = await upload_files(
         [file_path],
         message=message,
         user_data=user_data,
         reporter=TaskProgress(task),
         work_dir=os.path.dirname(file_path),
-        delivery_info=delivery,
     )
     task["uploaded_size"] += uploaded
     task["uploaded_names"].append(os.path.basename(file_path))
@@ -563,7 +561,6 @@ async def _start_task(
         "mode": "#GDrive" if mirror else "#ytdlleech" if kind == "yt-dlp" else "#qbleech",
         "stage": f"Initializing {kind}", "total_size": "Unknown",
         "uploaded_size": 0, "uploaded_names": [], "started_at": time.time(),
-        "delivery_info": {},
     }
     try:
         await status_manager.add(task, message)
@@ -582,7 +579,6 @@ async def _start_task(
             message, file_name=completed_name, total_size=task.get("uploaded_size", 0),
             mode="#ytdlleech" if kind == "yt-dlp" else "#qbleech",
             started=task.get("started_at", time.time()), user_mention=user_mention,
-            reply_markup=delivery_keyboard(task.get("delivery_info")),
         )
     except asyncio.CancelledError:
         task["cancelled"] = True  # /cancel_ already confirmed it

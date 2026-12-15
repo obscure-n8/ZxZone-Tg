@@ -17,6 +17,8 @@ class ZxConfig:
     SESSION_STRING = ""
     CMD_SUFFIX = ""
     ALLOWED_GROUPS = ""
+    AUTHORIZED_CHATS = ""
+    AUTHORIZED_USERS = ""
     ADMIN_USERS = ""
 
     # Storage & Cloud Engine

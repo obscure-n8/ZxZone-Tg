@@ -25,7 +25,7 @@ from bot.helper.downloaders.link_downloader import download_link
 from bot.helper.files.file_types import ensure_extension
 from bot.helper.files.split_limits import split_size
 from bot.helper.uploaders.leech_uploader import (
-    delivery_keyboard, get_uploader, upload_files,
+    get_uploader, upload_files,
 )
 from bot.helper.common.utils import format_size
 import html
@@ -279,7 +279,6 @@ async def _process_and_upload(message, args, url, media_msg, task, reporter, roo
         uploaded = await upload_files(
             files, message=message, user_data=user_data, reporter=reporter,
             work_dir=work_dir, source_kind=kind,
-            delivery_info=task.setdefault("delivery_info", {}),
         )
     if len(files) > 1:
         display = f"{display} ({len(files)} files)"
@@ -321,7 +320,6 @@ async def _run_leech(message, args, url, media_msg, task):
                 message, file_name=display, total_size=uploaded,
                 mode="#GDrive" if task.get("destination") == "gdrive" else "#Leech",
                 started=start_time, user_mention=user_mention,
-                reply_markup=delivery_keyboard(task.get("delivery_info")),
             )
     except asyncio.CancelledError:
         pass  # /cancel_ already confirmed it
@@ -407,7 +405,6 @@ def _direct_task(message, args, url, media_msg, mirror=False, clink=False):
         "mode": "#GDrive" if mirror else "#Cloud Link" if clink else "#Leech",
         "started_at": time.time(),
         "stage": "Initializing", "source_message": message,
-        "delivery_info": {},
     }
 
 

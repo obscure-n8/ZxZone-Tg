@@ -4,7 +4,6 @@ import os
 
 from wzgram import StopTransmission
 from wzgram.errors import FloodWait
-from wzgram.types import InlineKeyboardMarkup, InlineKeyboardButton
 
 from bot import LOGGER
 from bot.core.config_manager import ZxConfig
@@ -75,32 +74,6 @@ async def _cache_chat(client, chat_id):
         ) from exc
 
 
-def _message_url(message, chat):
-    direct_link = getattr(message, "link", None)
-    if direct_link:
-        return direct_link
-    username = getattr(chat, "username", None)
-    if username:
-        return f"https://t.me/{username}/{message.id}"
-    chat_id = int(chat.id)
-    if chat_id <= -1000000000000:
-        return f"https://t.me/c/{abs(chat_id) - 1000000000000}/{message.id}"
-    if chat_id < 0:
-        return f"https://t.me/c/{abs(chat_id)}/{message.id}"
-    return f"https://t.me/c/{chat_id}/{message.id}"
-
-
-def delivery_keyboard(delivery_info):
-    if not delivery_info:
-        return None
-    rows = []
-    if delivery_info.get("dump_link"):
-        rows.append([InlineKeyboardButton("Dump Channel", url=delivery_info["dump_link"])])
-    if delivery_info.get("pm_link"):
-        rows.append([InlineKeyboardButton("Your PM", url=delivery_info["pm_link"])])
-    return InlineKeyboardMarkup(rows) if rows else None
-
-
 async def _user_thumb(uid: int, user_data: dict):
     path = os.path.join(THUMB_DIR, f"{uid}.jpg")
     if os.path.exists(path):
@@ -131,7 +104,6 @@ async def _send(uploader, method: str, **kwargs):
 
 async def upload_files(
     files, *, message, user_data, reporter, work_dir, source_kind=None,
-    delivery_info=None,
 ) -> int:
     """Upload every file and return the number of bytes sent.
 
@@ -253,19 +225,6 @@ async def upload_files(
                     except Exception as fallback_exc:
                         LOGGER.warning(f"Could not deliver uploaded file to user PM: {fallback_exc}")
                         pm_message = None
-                if delivery_info is not None and pm_message and not delivery_info.get("pm_link"):
-                    pm_chat_obj = pm_chat_obj or getattr(pm_message, "chat", None)
-                    if pm_chat_obj:
-                        delivery_info["pm_link"] = _message_url(pm_message, pm_chat_obj)
-
-            if delivery_info is not None:
-                if target == dump_chat and sent_message and not delivery_info.get("dump_link"):
-                    delivery_info["dump_link"] = _message_url(sent_message, target_chat)
-                elif target != dump_chat and target != pm_chat and sent_message and not delivery_info.get("dump_link"):
-                    delivery_info["dump_link"] = _message_url(sent_message, target_chat)
-                if target == pm_chat and sent_message and not delivery_info.get("pm_link"):
-                    delivery_info["pm_link"] = _message_url(sent_message, target_chat)
-
             uploaded += size
             if part != path:
                 os.remove(part)  # free disk space as we go
