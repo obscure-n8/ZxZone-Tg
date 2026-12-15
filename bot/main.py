@@ -19,6 +19,7 @@ from bot.modules.status import load_status_handlers
 from bot.modules.system_stats import load_system_stats_handlers
 from bot.modules.direct_leech import load_leech_handlers
 from bot.modules.advanced_leech import load_advanced_leech_handlers
+from bot.modules.mediainfo import load_mediainfo_handlers
 from bot.modules.user_settings import load_usetting_handlers
 from bot.modules.bot_settings import load_bsetting_handlers
 
@@ -54,6 +55,8 @@ async def register_menu_commands():
         BotCommand(f"clink{suffix}", "Generate cloud hosting links"),
         BotCommand(f"ytdlleech{suffix}", "Leech M3U8/video via yt-dlp"),
         BotCommand(f"qbleech{suffix}", "Leech torrent/magnet via qBittorrent"),
+        BotCommand(f"qbmirror{suffix}", "Mirror torrent/magnet to Google Drive"),
+        BotCommand(f"mediainfo{suffix}", "Generate a MediaInfo report"),
         BotCommand(f"usetting{suffix}", "User preferences & thumbnail"),
         BotCommand(f"bsetting{suffix}", "Owner live bot settings"),
         BotCommand(f"auth{suffix}", "Authorize user or group"),
@@ -77,6 +80,7 @@ async def main():
     load_system_stats_handlers()
     load_leech_handlers()
     load_advanced_leech_handlers()
+    load_mediainfo_handlers()
     load_usetting_handlers()
     load_bsetting_handlers()
 

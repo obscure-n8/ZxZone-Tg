@@ -65,7 +65,9 @@ def parse_leech_args(text: str) -> LeechArgs:
     for flag, raw in zip(pieces[1::2], pieces[2::2]):
         value = raw.strip()
         # Allow "/l -z https://link": the URL is the link, not the password.
-        if not args.link and flag != "n" and value.startswith(_URL_PREFIXES):
+        if not args.link and flag != "n" and (
+            value.startswith(_URL_PREFIXES) or value.startswith("magnet:?")
+        ):
             args.link, _, value = value.partition(" ")
         value = _unquote_value(value)
         if flag == "n":

@@ -260,7 +260,7 @@ async def _process_and_upload(message, args, url, media_msg, task, reporter, roo
         uploaded = sum(os.path.getsize(p) for p in files if os.path.isfile(p))
         links = [item.get("webViewLink") for item in uploaded_items if item.get("webViewLink")]
         index_base = ZxConfig.INDEX_URL or ZxConfig.DIRECT_INDEX_URL
-        index_link = f"{index_base.rstrip('/')}/{parent_id}" if index_base else ""
+        index_link = f"{index_base.rstrip('/')}/{parent_id}" if index_base and parent_id else ""
         await message.reply_text(
             "◈ <b>Google Drive Upload Complete</b>\n────────────────────────\n"
             f"├ Name : <code>{safe_name(display)}</code>\n"

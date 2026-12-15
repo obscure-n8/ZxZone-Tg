@@ -1,6 +1,8 @@
 """Google Drive upload engine using OAuth tokens or service accounts."""
 import asyncio
+import configparser
 import os
+import re
 import shutil
 import time
 
@@ -12,10 +14,126 @@ from googleapiclient.http import MediaFileUpload
 from bot.core.config_manager import ZxConfig
 from bot.helper.common.utils import format_size, format_time
 from bot.helper.downloaders.gdrive_downloader import pick_token
-from bot.helper.files.user_files import GLOBAL_ACCOUNTS_DIR
+from bot.helper.files.user_files import GLOBAL_ACCOUNTS_DIR, USER_FILES_DIR
 
 
 _FOLDER = "application/vnd.google-apps.folder"
+
+
+class DriveCredentialsMissing(RuntimeError):
+    pass
+
+
+def _rclone_config(uid: int):
+    candidates = (
+        os.path.join(USER_FILES_DIR, str(uid), "rclone.conf"),
+        os.path.abspath("rclone.conf"),
+    )
+    return next((path for path in candidates if os.path.isfile(path)), None)
+
+
+def _rclone_remote(config_path: str) -> tuple[str, str]:
+    config = configparser.RawConfigParser()
+    config.read(config_path, encoding="utf-8")
+    remotes = config.sections()
+    if not remotes:
+        raise RuntimeError("The uploaded rclone.conf has no configured remotes.")
+    configured = str(ZxConfig.RCLONE_DEST or "").strip()
+    if configured and ":" not in configured:
+        configured += ":"
+    remote = configured.split(":", 1)[0] if ":" in configured else remotes[0]
+    if remote not in remotes:
+        raise RuntimeError(f"RCLONE_DEST remote '{remote}' is not in rclone.conf.")
+    return remote, configured
+
+
+async def _rclone_upload(paths, *, uid, user_data, reporter, destination_name):
+    binary = shutil.which("rclone")
+    config_path = _rclone_config(uid)
+    if not binary or not config_path:
+        raise DriveCredentialsMissing(
+            "Google Drive needs token.pickle or a configured service account; "
+            "rclone fallback also requires rclone and rclone.conf."
+        )
+    remote, configured = _rclone_remote(config_path)
+    config = configparser.RawConfigParser()
+    config.read(config_path, encoding="utf-8")
+    if config.get(remote, "type", fallback="").lower() != "drive":
+        raise RuntimeError("The rclone.conf remote selected for mirroring must use the Drive backend.")
+
+    folder_name = os.path.basename(
+        str(destination_name or os.path.basename(os.path.abspath(paths[0])) or "ZxZone Upload")
+        .replace("\\", "/")
+    )
+    folder_name = re.sub(r"[<>:\"|?*]", "_", folder_name).strip(". ") or "ZxZone Upload"
+    if configured:
+        target = f"{configured.rstrip('/')}\\{folder_name}"
+        target = target.replace("\\", "/")
+    else:
+        target = f"{remote}:{folder_name}"
+    folder_id = str(
+        user_data.get("gdrive_id") or ZxConfig.GDRIVE_ID or ZxConfig.CLOUD_FOLDER_ID or ""
+    ).strip()
+    base_args = ["--config", config_path]
+    if folder_id:
+        base_args += ["--drive-root-folder-id", folder_id]
+
+    async def run(*args):
+        process = await asyncio.create_subprocess_exec(
+            binary, *base_args, *args,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        try:
+            stdout, stderr = await process.communicate()
+        except asyncio.CancelledError:
+            if process.returncode is None:
+                process.kill()
+            await process.wait()
+            raise
+        if process.returncode:
+            error = stderr.decode(errors="replace").strip()
+            raise RuntimeError(error[-500:] or "rclone upload failed.")
+        return stdout.decode(errors="replace").strip()
+
+    files = []
+    for path in paths:
+        if os.path.isdir(path):
+            files.extend(
+                (os.path.join(root, name), os.path.relpath(os.path.join(root, name), path))
+                for root, _, names in os.walk(path)
+                for name in names
+            )
+        elif os.path.isfile(path):
+            files.append((path, os.path.basename(path)))
+    if not files:
+        raise RuntimeError("There are no files to upload to Google Drive.")
+
+    total = sum(os.path.getsize(path) for path, _ in files)
+    if reporter:
+        reporter.task["engine"] = "rclone"
+        await reporter.update("Uploading to GDrive", 0, total)
+    await run("mkdir", target)
+    done = 0
+    started = time.monotonic()
+    for path, relative in files:
+        if reporter and reporter.cancelled:
+            raise asyncio.CancelledError
+        destination = f"{target.rstrip('/')}/{relative.replace(os.sep, '/')}"
+        await run("copyto", path, destination)
+        done += os.path.getsize(path)
+        if reporter:
+            await reporter.update("Uploading to GDrive", done, total)
+            elapsed = max(time.monotonic() - started, 0.01)
+            reporter.task.update(
+                engine="rclone",
+                speed=format_size(done / elapsed),
+                eta=format_time((total - done) / (done / elapsed) if done else 0),
+            )
+    link = await run("link", target)
+    if not link.startswith(("http://", "https://")):
+        raise RuntimeError("rclone uploaded the files but did not return a shareable Drive link.")
+    return [{"webViewLink": link}], ""
 
 
 def _folder_id(uid: int, user_data: dict) -> str:
@@ -38,7 +156,7 @@ def _build_service(uid: int, user_data: dict):
     if credentials is None:
         credentials = pick_token(uid)
     if credentials is None:
-        raise RuntimeError(
+        raise DriveCredentialsMissing(
             "Google Drive is not configured. Set token.pickle or gdrive_id in /usetting."
         )
     return build("drive", "v3", credentials=credentials, cache_discovery=False)
@@ -66,7 +184,13 @@ async def upload_to_gdrive(
     destination_name: str = "",
 ) -> tuple[list[dict], str]:
     """Upload files/folders and return Drive metadata plus the destination folder id."""
-    service = await asyncio.to_thread(_build_service, uid, user_data)
+    try:
+        service = await asyncio.to_thread(_build_service, uid, user_data)
+    except DriveCredentialsMissing:
+        return await _rclone_upload(
+            paths, uid=uid, user_data=user_data, reporter=reporter,
+            destination_name=destination_name,
+        )
     parent = _folder_id(uid, user_data)
     if len(paths) > 1 or os.path.isdir(paths[0]):
         parent_name = destination_name or os.path.basename(os.path.abspath(paths[0])) or "ZxZone Upload"

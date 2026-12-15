@@ -122,6 +122,13 @@ async def add(task: dict, source):
     await asyncio.shield(_repost(task["chat_id"]))
 
 
+async def show(chat_id: int, source):
+    """Move the active chat status card to the bottom after /status."""
+    state = _state(chat_id)
+    state.source = source
+    await asyncio.shield(_repost(chat_id))
+
+
 async def remove(gid: str):
     """Forget a task and update its chat's status. Safe to call twice."""
     task = TASKS.pop(gid, None)

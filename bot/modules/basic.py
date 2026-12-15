@@ -1,3 +1,4 @@
+import asyncio
 from time import time
 from wzgram import filters
 from wzgram.types import InlineKeyboardMarkup, InlineKeyboardButton
@@ -49,6 +50,9 @@ def load_basic_handlers():
             f"├ /clink{suffix} : Upload links or replied media to enabled cloud hosts\n"
             f"├ /ytdlleech{suffix} (/yl) : Download videos/playlists with quality selection\n"
             f"├ /qbleech{suffix} (/ql) : Download torrent/magnet via qBittorrent\n"
+            f"├ /qbmirror{suffix} (/qm) : Mirror torrent/magnet to Google Drive\n"
+            f"├ /mediainfo{suffix} (/mi) : Generate a Telegraph MediaInfo report\n"
+            f"├ /cancelall{suffix} : Cancel all active tasks (owner/sudo only)\n"
             f"├ /usetting{suffix} (/us) : User preferences, files, Drive ID and Tools (Convert)\n"
             f"└ /bsetting{suffix} (/bs) : Owner settings and shared files\n\n"
             "<b>Transfer flags</b>\n"
@@ -79,3 +83,13 @@ def load_basic_handlers():
             f"└ Uptime  : <code>{round(time() - bot_start_time)}s</code>"
         )
         await msg.edit_text(text)
+
+        async def delete_ping_messages():
+            await asyncio.sleep(10)
+            for sent in (msg, message):
+                try:
+                    await sent.delete()
+                except Exception:
+                    pass
+
+        asyncio.create_task(delete_ping_messages())

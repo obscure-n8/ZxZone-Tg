@@ -10,6 +10,7 @@ class ZxConfig:
     API_HASH = ""
     BOT_TOKEN = ""
     OWNER_ID = 0
+    SUDO_USERS = ""
     MONGO_URI = ""
 
     # Access & Session

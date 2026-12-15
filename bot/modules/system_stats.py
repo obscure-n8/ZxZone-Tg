@@ -1,4 +1,5 @@
 """/stats and /status commands."""
+import asyncio
 import html
 import shutil
 import time
@@ -19,17 +20,22 @@ def _stats_keyboard():
     return InlineKeyboardMarkup([
         [InlineKeyboardButton("Pkgs Stats", callback_data="zx_stats_pkgs")],
         [InlineKeyboardButton("Tasks limit", callback_data="zx_stats_limits")],
+        [InlineKeyboardButton("Close", callback_data="zx_stats_close")],
     ])
 
 
-def _system_status_text():
+def _system_status_text(chat_id=None):
     try:
         free_disk = format_size(shutil.disk_usage(".").free)
     except OSError:
         free_disk = "N/A"
     uptime = format_time(time.time() - bot_start_time)
     memory = psutil.virtual_memory()
-    tasks = list(status_manager.TASKS.values())
+    tasks = (
+        status_manager.chat_tasks(chat_id)
+        if chat_id is not None
+        else list(status_manager.TASKS.values())
+    )
     lines = [
         "◈ <b>ZxZone System Status</b>",
         "────────────────────────",
@@ -79,7 +85,10 @@ def load_system_stats_handlers():
         await query.message.edit_text(
             text,
             reply_markup=InlineKeyboardMarkup([
-                [InlineKeyboardButton("Back", callback_data="zx_stats_home")]
+                [
+                    InlineKeyboardButton("Back", callback_data="zx_stats_home"),
+                    InlineKeyboardButton("Close", callback_data="zx_stats_close"),
+                ]
             ]),
         )
         await query.answer()
@@ -94,6 +103,26 @@ def load_system_stats_handlers():
         )
         await query.answer()
 
+    @bot.on_callback_query(filters.regex(r"^zx_stats_close$"))
+    async def stats_close_callback(_, query):
+        await query.message.delete()
+        await query.answer()
+
     @bot.on_message(filters.command([f"status{suffix}"]))
     async def status_cmd(_, message):
-        await message.reply_text(_system_status_text(), disable_web_page_preview=True)
+        if status_manager.chat_tasks(message.chat.id):
+            await status_manager.show(message.chat.id, message)
+            return
+
+        status_message = await message.reply_text(
+            _system_status_text(message.chat.id), disable_web_page_preview=True
+        )
+
+        async def delete_idle_status():
+            await asyncio.sleep(10)
+            try:
+                await status_message.delete()
+            except Exception:
+                pass
+
+        asyncio.create_task(delete_idle_status())

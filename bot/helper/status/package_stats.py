@@ -100,7 +100,7 @@ def task_engine_label(task: dict) -> str:
     """Engine shown on a status card. The stage decides, so every task looks the same."""
     stage = str(task.get("stage", "")).lower()
     if "gdrive" in stage or task.get("destination") == "gdrive":
-        return "GDrive API"
+        return "rclone" if task.get("engine") == "rclone" else "GDrive API"
     if task.get("destination") == "clink":
         return "Cloud Host API"
     if "upload" in stage:
