@@ -14,7 +14,6 @@ from bot.helper.utils import format_size, format_time
 STATUS_LIMIT = 3  # tasks per page
 _NAME_LIMIT = 120  # keeps a full page well under Telegram's 4096 characters
 _BAR_LENGTH = 12
-_LINE = "────────────────────────\n"
 
 
 def format_uptime():
@@ -82,8 +81,7 @@ def build_status_text(tasks: list, page: int) -> str:
     except OSError:
         free_disk = "N/A"
     return (
-        "◈ <b>ZxZone Cloud Engine</b>\n"
-        f"{_LINE}{cards}"
+        f"{cards}"
         "⌬ <b>Bot Stats</b>\n\n"
         f"◈ Cpu: {psutil.cpu_percent()}% | Ram: {psutil.virtual_memory().percent}%\n"
         f"◈ Free: {free_disk} | Up: {format_uptime()}"
@@ -96,8 +94,8 @@ def status_keyboard(page: int, pages: int) -> InlineKeyboardMarkup:
         return InlineKeyboardMarkup([[refresh]])
     return InlineKeyboardMarkup([
         [
-            InlineKeyboardButton("⬅️ Previous", callback_data="zx_status_prev"),
-            InlineKeyboardButton("Next ➡️", callback_data="zx_status_next"),
+            InlineKeyboardButton("◁ Previous", callback_data="zx_status_prev"),
+            InlineKeyboardButton("Next ▷", callback_data="zx_status_next"),
         ],
         [
             refresh,
