@@ -10,9 +10,9 @@ from wzgram.types import InlineKeyboardMarkup, InlineKeyboardButton
 from bot import bot_start_time
 from bot.core.config_manager import ZxConfig
 from bot.core.zx_client import ZxClient
-from bot.helper import status_manager
-from bot.helper.package_stats import package_stats_text, task_engine_label, task_limits_text
-from bot.helper.utils import format_size, format_time
+from bot.helper.status import status_manager
+from bot.helper.status.package_stats import package_stats_text, task_engine_label, task_limits_text
+from bot.helper.common.utils import format_size, format_time
 
 
 def _stats_keyboard():

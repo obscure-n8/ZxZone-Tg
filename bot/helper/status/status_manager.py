@@ -12,7 +12,7 @@ from wzgram.errors import FloodWait, MessageIdInvalid, MessageNotModified
 from bot import LOGGER
 from bot.core.config_manager import ZxConfig
 from bot.core.zx_client import ZxClient
-from bot.helper.status_ui import build_status_text, page_count, status_keyboard
+from bot.helper.status.status_ui import build_status_text, page_count, status_keyboard
 
 TASKS: dict[str, dict] = {}  # gid -> task, in start order
 _CHATS: dict[int, "_ChatStatus"] = {}

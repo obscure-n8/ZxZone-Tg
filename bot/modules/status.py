@@ -4,9 +4,9 @@ import asyncio
 from wzgram import filters
 
 from bot.core.zx_client import ZxClient
-from bot.helper import status_manager
-from bot.helper.qbt_manager import QBT
-from bot.helper.upload_utils import safe_name
+from bot.helper.status import status_manager
+from bot.helper.services.qbt_manager import QBT
+from bot.helper.uploaders.upload_utils import safe_name
 
 
 async def cancel_task(gid: str) -> bool:

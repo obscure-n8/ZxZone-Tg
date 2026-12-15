@@ -4,7 +4,7 @@ import os
 import re
 from urllib.parse import unquote, urlparse
 
-from bot.helper.file_naming import sanitize_filename
+from bot.helper.files.file_naming import sanitize_filename
 
 
 class NotAFileError(RuntimeError):

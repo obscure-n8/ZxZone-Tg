@@ -4,7 +4,7 @@ import mimetypes
 
 from wzgram import StopTransmission
 
-from bot.helper.file_naming import sanitize_filename, split_ext
+from bot.helper.files.file_naming import sanitize_filename, split_ext
 
 MEDIA_KINDS = ("document", "video", "audio", "photo", "animation", "voice", "video_note")
 

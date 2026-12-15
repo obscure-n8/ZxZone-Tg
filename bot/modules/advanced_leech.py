@@ -19,14 +19,14 @@ from bot import LOGGER
 from bot.core.config_manager import ZxConfig
 from bot.core.db_manager import DbManager
 from bot.core.zx_client import ZxClient
-from bot.helper.split_limits import split_size as task_split_size
-from bot.helper.media_utils import is_video, is_audio, get_media_info, take_thumbnail, split_file, split_video_media
-from bot.helper.utils import format_size, format_time, get_progress_bar
-from bot.helper.security import is_authorized, check_storage_and_limit
+from bot.helper.files.split_limits import split_size as task_split_size
+from bot.helper.files.media_utils import is_video, is_audio, get_media_info, take_thumbnail, split_file, split_video_media
+from bot.helper.common.utils import format_size, format_time, get_progress_bar
+from bot.helper.security.security import is_authorized, check_storage_and_limit
 from bot.modules.user_settings import THUMB_DIR
-from bot.helper.qbt_manager import QBT
-from bot.helper import status_manager
-from bot.helper.upload_utils import make_upload_reply_anchor, send_task_completed, send_task_failed, safe_name, send_with_optional_reply
+from bot.helper.services.qbt_manager import QBT
+from bot.helper.status import status_manager
+from bot.helper.uploaders.upload_utils import make_upload_reply_anchor, send_task_completed, send_task_failed, safe_name, send_with_optional_reply
 
 _RUNNERS = set()  # strong references to running tasks
 PENDING_YTDL = {}

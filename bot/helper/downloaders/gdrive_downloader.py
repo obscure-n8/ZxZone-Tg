@@ -17,9 +17,9 @@ from bot import LOGGER
 from bot.helper.downloaders.http_downloader import (
     NotAFileError, download_files, safe_join, unique_path,
 )
-from bot.helper.file_naming import sanitize_filename
-from bot.helper.link_resolver import RemoteFile, Resolved
-from bot.helper.user_files import GLOBAL_TOKEN, ROOT_TOKEN, user_token_path
+from bot.helper.files.file_naming import sanitize_filename
+from bot.helper.services.link_resolver import RemoteFile, Resolved
+from bot.helper.files.user_files import GLOBAL_TOKEN, ROOT_TOKEN, user_token_path
 
 _FOLDER = "application/vnd.google-apps.folder"
 _SHORTCUT = "application/vnd.google-apps.shortcut"

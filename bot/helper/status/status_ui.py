@@ -8,8 +8,8 @@ import psutil
 from wzgram.types import InlineKeyboardMarkup, InlineKeyboardButton
 
 from bot import bot_start_time
-from bot.helper.package_stats import task_engine_label
-from bot.helper.utils import format_size, format_time
+from bot.helper.status.package_stats import task_engine_label
+from bot.helper.common.utils import format_size, format_time
 
 STATUS_LIMIT = 3  # tasks per page
 _NAME_LIMIT = 120  # keeps a full page well under Telegram's 4096 characters

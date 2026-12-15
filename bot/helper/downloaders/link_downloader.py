@@ -5,7 +5,7 @@ from bot.core.config_manager import ZxConfig
 from bot.helper.downloaders.gdrive_downloader import download_gdrive
 from bot.helper.downloaders.http_downloader import download_files
 from bot.helper.downloaders.mega_downloader import download_mega
-from bot.helper.link_resolver import USER_AGENT, link_type, resolve
+from bot.helper.services.link_resolver import USER_AGENT, link_type, resolve
 
 _LIMITS = {
     "gdrive": "CLOUD_LIMIT", "mega": "MEGA_LIMIT",

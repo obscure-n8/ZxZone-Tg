@@ -325,6 +325,14 @@ ZxZone-Tg-main/
 ├── bot/
 │   ├── core/
 │   ├── helper/
+│   │   ├── common/
+│   │   ├── downloaders/
+│   │   ├── files/
+│   │   ├── security/
+│   │   ├── services/
+│   │   ├── status/
+│   │   ├── tasks/
+│   │   └── uploaders/
 │   ├── modules/
 ├── config_sample.py
 ├── .env.example

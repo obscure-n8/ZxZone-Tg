@@ -2,7 +2,7 @@
 import os
 import re
 
-from bot.helper.file_naming import rename_path, sanitize_filename, split_ext
+from bot.helper.files.file_naming import rename_path, sanitize_filename, split_ext
 
 try:
     import magic

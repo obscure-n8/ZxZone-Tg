@@ -1,7 +1,7 @@
 """Writes stage progress into a task dict. status_manager displays it."""
 import time
 
-from bot.helper.utils import format_size, format_time
+from bot.helper.common.utils import format_size, format_time
 
 
 class TaskProgress:

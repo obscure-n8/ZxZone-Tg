@@ -9,20 +9,20 @@ from bot import LOGGER
 from bot.core.config_manager import ZxConfig
 from bot.core.db_manager import DbManager
 from bot.core.zx_client import ZxClient
-from bot.helper.security import is_authorized, check_storage_and_limit
-from bot.helper import status_manager
-from bot.helper.upload_utils import send_task_completed, send_task_failed, safe_name
-from bot.helper.task_args import LeechArgs, parse_leech_args
-from bot.helper.task_progress import TaskProgress
-from bot.helper.file_naming import (
+from bot.helper.security.security import is_authorized, check_storage_and_limit
+from bot.helper.status import status_manager
+from bot.helper.uploaders.upload_utils import send_task_completed, send_task_failed, safe_name
+from bot.helper.tasks.task_args import LeechArgs, parse_leech_args
+from bot.helper.tasks.task_progress import TaskProgress
+from bot.helper.files.file_naming import (
     apply_user_affixes, rename_path, rename_with_ext, sanitize_filename, split_ext,
 )
-from bot.helper.archive_utils import create_archive, extract_archive, is_archive, list_files
+from bot.helper.files.archive_utils import create_archive, extract_archive, is_archive, list_files
 from bot.helper.downloaders.tg_downloader import download_telegram_media, get_media, media_filename
 from bot.helper.downloaders.http_downloader import name_from_url
 from bot.helper.downloaders.link_downloader import download_link
-from bot.helper.file_types import ensure_extension
-from bot.helper.split_limits import split_size
+from bot.helper.files.file_types import ensure_extension
+from bot.helper.files.split_limits import split_size
 from bot.helper.uploaders.leech_uploader import get_uploader, upload_files
 
 # Later volumes of a split archive: 7z opens them through the first one.

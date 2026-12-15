@@ -1,6 +1,6 @@
 import html
 import time
-from bot.helper.utils import format_size, format_time
+from bot.helper.common.utils import format_size, format_time
 
 
 def safe_name(value):

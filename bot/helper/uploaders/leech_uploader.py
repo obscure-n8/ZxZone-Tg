@@ -8,11 +8,11 @@ from wzgram.errors import FloodWait
 from bot import LOGGER
 from bot.core.config_manager import ZxConfig
 from bot.core.zx_client import ZxClient
-from bot.helper.media_utils import (
+from bot.helper.files.media_utils import (
     is_audio, is_video, get_media_info, take_thumbnail, split_file, split_video_media,
 )
-from bot.helper.split_limits import split_size
-from bot.helper.upload_utils import make_upload_reply_anchor, safe_name, send_with_optional_reply
+from bot.helper.files.split_limits import split_size
+from bot.helper.uploaders.upload_utils import make_upload_reply_anchor, safe_name, send_with_optional_reply
 from bot.modules.user_settings import THUMB_DIR
 
 _PHOTO_EXTS = (".jpg", ".jpeg", ".png")

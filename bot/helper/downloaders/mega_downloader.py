@@ -18,7 +18,7 @@ import aiohttp
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 
 from bot import LOGGER
-from bot.helper.file_naming import sanitize_filename
+from bot.helper.files.file_naming import sanitize_filename
 
 _API = "https://g.api.mega.co.nz/cs"
 _TOTAL_RE = re.compile(rb"of ([\d.,]+)\s*(bytes|[KMGT]iB|[kMGT]B)")

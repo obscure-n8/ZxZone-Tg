@@ -4,8 +4,8 @@ from wzgram.types import InlineKeyboardMarkup, InlineKeyboardButton
 from bot.core.config_manager import ZxConfig
 from bot.core.db_manager import DbManager
 from bot.core.zx_client import ZxClient
-from bot.helper.security import is_owner
-from bot.helper.user_files import GLOBAL_TOKEN
+from bot.helper.security.security import is_owner
+from bot.helper.files.user_files import GLOBAL_TOKEN
 from bot.helper.downloaders.gdrive_downloader import load_token
 
 OWNER_INPUT_STATE = {}
