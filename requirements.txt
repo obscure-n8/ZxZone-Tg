@@ -1,0 +1,16 @@
+aiofiles
+aiohttp
+aioshutil
+cryptography==46.0.7
+dnspython
+gdown
+google-api-python-client
+google-auth-oauthlib
+pillow
+psutil
+pymongo
+python-magic
+qbittorrent-api
+uvloop
+wzgram
+yt-dlp[default,curl-cffi]

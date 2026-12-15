@@ -1,0 +1,24 @@
+services:
+  zxzone:
+    build: .
+    image: zxzone:latest
+    container_name: zxzone
+    restart: unless-stopped
+    init: true
+    env_file: .env
+    # The bot writes zxzone.log to /app. A file cannot be safely mounted on its
+    # own, so link it into the persistent /app/logs directory, then run start.sh.
+    command:
+      - bash
+      - -c
+      - mkdir -p logs && ln -sfn logs/zxzone.log zxzone.log && exec bash start.sh
+    volumes:
+      - ./data/downloads:/app/downloads
+      - ./data/logs:/app/logs
+      - ./data/thumbnails:/app/thumbnails
+      - ./data/user_files:/app/user_files
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
