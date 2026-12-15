@@ -26,7 +26,9 @@ from bot.helper.files.file_types import ensure_extension
 from bot.helper.files.split_limits import split_size
 from bot.helper.uploaders.leech_uploader import get_uploader, upload_files
 from bot.helper.common.utils import format_size
+import html
 from bot.helper.uploaders.gdrive_uploader import upload_to_gdrive
+from bot.helper.uploaders.clink_uploader import upload_files_to_hosts
 from bot.helper.files.user_files import user_token_path, GLOBAL_TOKEN, ROOT_TOKEN, GLOBAL_ACCOUNTS_DIR
 from wzgram.types import InlineKeyboardMarkup, InlineKeyboardButton
 import random
@@ -173,7 +175,8 @@ async def _process_and_upload(message, args, url, media_msg, task, reporter, roo
         check_download(0)
     else:
         path = await download_link(
-            url, dl_dir, uid=uid, user_data=user_data, reporter=reporter, size_guard=_size_guard
+            url, dl_dir, uid=uid, user_data=user_data, reporter=reporter,
+            size_guard=_size_guard, headers=getattr(args, "headers", None),
         )
 
     # Give extension-less files their real type before -e / -n look at the names
@@ -265,6 +268,11 @@ async def _process_and_upload(message, args, url, media_msg, task, reporter, roo
             f"├ Drive : {links[0] if links else 'Uploaded'}\n"
             + (f"└ Index : {index_link}\n" if index_link else "")
         )
+    elif getattr(args, "clink", False):
+        reporter.task.update(destination="clink", mode="#Cloud Link", stage="Uploading")
+        task["clink_outcomes"], uploaded = await upload_files_to_hosts(
+            files, uid=uid, user_data=user_data, reporter=reporter
+        )
     else:
         uploaded = await upload_files(
             files, message=message, user_data=user_data, reporter=reporter,
@@ -286,10 +294,31 @@ async def _run_leech(message, args, url, media_msg, task):
             message, args, url, media_msg, task, TaskProgress(task), root
         )
         await status_manager.remove(gid)
-        await send_task_completed(
-            message, file_name=display, total_size=uploaded,
-            mode="#Leech", started=start_time, user_mention=user_mention,
-        )
+        if "clink_outcomes" in task:
+            lines = [
+                "◈ <b>Cloud Link Conversion Complete</b>",
+                "────────────────────────",
+                f"├ Name : <code>{safe_name(display)}</code>",
+                f"├ Size : {format_size(uploaded)}",
+            ]
+            for name, link, error in task["clink_outcomes"]:
+                if link:
+                    lines.append(
+                        f"├ {html.escape(name)} : "
+                        f"<a href=\"{html.escape(link, quote=True)}\">Download</a>"
+                    )
+                else:
+                    lines.append(
+                        f"├ {html.escape(name)} : <code>Failed: {safe_name(error)}</code>"
+                    )
+            lines.append(f"└ User : {user_mention}")
+            await message.reply_text("\n".join(lines), disable_web_page_preview=True)
+        else:
+            await send_task_completed(
+                message, file_name=display, total_size=uploaded,
+                mode="#GDrive" if task.get("destination") == "gdrive" else "#Leech",
+                started=start_time, user_mention=user_mention,
+            )
     except asyncio.CancelledError:
         pass  # /cancel_ already confirmed it
     except Exception as e:
@@ -307,25 +336,74 @@ async def _run_leech(message, args, url, media_msg, task):
         shutil.rmtree(root, ignore_errors=True)
 
 
-def _spawn_direct_task(message, args, url, media_msg, mirror=False):
+def _spawn_direct_task(message, args, url, media_msg, mirror=False, clink=False):
+    task = _direct_task(message, args, url, media_msg, mirror, clink)
+    transfer_args = replace(args, mirror=mirror, clink=clink)
+    runner = asyncio.create_task(_run_leech(message, transfer_args, url, media_msg, task))
+    task["runner"] = runner
+    _RUNNERS.add(runner)
+    runner.add_done_callback(_RUNNERS.discard)
+
+
+async def _bulk_sources(message, args, first_url="", first_media=None):
+    sources = args.links or []
+    if sources:
+        selected = sources[:args.bulk] if args.bulk else sources
+        return [(url, None) for url in selected]
+    reply = message.reply_to_message
+    if reply and args.bulk:
+        output = []
+        for offset in range(args.bulk):
+            candidate = await ZxClient.bot.get_messages(message.chat.id, reply.id + offset)
+            if not candidate or getattr(candidate, "empty", False):
+                break
+            kind, media = get_media(candidate)
+            if kind:
+                output.append(("", candidate))
+                continue
+            text = candidate.text or candidate.caption or ""
+            found = re.search(r"https?://\S+", text)
+            if found:
+                output.append((found.group(0).rstrip(")]>., "), None))
+        return output
+    if first_url or first_media:
+        return [(first_url, first_media)]
+    return []
+
+
+def _spawn_bulk_direct(message, args, sources, mirror=False, clink=False):
+    async def run_sequentially():
+        for url, media_msg in sources:
+            task = _direct_task(message, args, url, media_msg, mirror, clink)
+            task["runner"] = asyncio.current_task()
+            await _run_leech(
+                message, replace(args, link=url, mirror=mirror, clink=clink),
+                url, media_msg, task,
+            )
+            if task.get("cancelled"):
+                break
+
+    runner = asyncio.create_task(run_sequentially())
+    _RUNNERS.add(runner)
+    runner.add_done_callback(_RUNNERS.discard)
+
+
+def _direct_task(message, args, url, media_msg, mirror=False, clink=False):
     gid = f"zx{uuid.uuid4().hex[:6]}"
     user_mention = message.from_user.mention if message.from_user else "User"
     if media_msg:
         file_name = media_filename(*get_media(media_msg))
     else:
         file_name = name_from_url(url, f"zx_file_{gid}")
-    task = {
+    return {
         "gid": gid, "chat_id": message.chat.id, "cancelled": False,
         "file_name": file_name, "user_mention": user_mention,
-        "engine_kind": "aria2", "destination": "gdrive" if mirror else "leech",
-        "mode": "#GDrive" if mirror else "#Leech", "started_at": time.time(),
+        "engine_kind": "aria2",
+        "destination": "gdrive" if mirror else "clink" if clink else "leech",
+        "mode": "#GDrive" if mirror else "#Cloud Link" if clink else "#Leech",
+        "started_at": time.time(),
         "stage": "Initializing", "source_message": message,
     }
-    transfer_args = replace(args, mirror=mirror)
-    runner = asyncio.create_task(_run_leech(message, transfer_args, url, media_msg, task))
-    task["runner"] = runner
-    _RUNNERS.add(runner)
-    runner.add_done_callback(_RUNNERS.discard)
 
 
 def load_leech_handlers():
@@ -352,14 +430,14 @@ def load_leech_handlers():
             return await message.reply_text(_notice(f"└ {e}"))
 
         url, media_msg = _find_source(message, args)
-        if not url and not media_msg:
+        if not url and not media_msg and not args.bulk:
             return await message.reply_text(_usage(suffix))
-        sources = args.links or ([url] if url else [])
+        sources = await _bulk_sources(message, args, url, media_msg)
         if args.bulk or len(sources) > 1:
-            for index, source in enumerate(sources[:args.bulk or len(sources)], 1):
-                item_args = replace(args, link=source)
-                _spawn_direct_task(message, item_args, source, None)
-            return await message.reply_text(_notice(f"└ Started {len(sources[:args.bulk or len(sources)])} sequential leech task(s)."))
+            if not sources:
+                return await message.reply_text(_notice("└ No links or media found in the requested messages."))
+            _spawn_bulk_direct(message, args, sources)
+            return await message.reply_text(_notice(f"└ Started {len(sources)} sequential leech task(s)."))
         if args.select:
             token = uuid.uuid4().hex[:8]
             pin = f"{random.randint(1000, 9999)}"
@@ -394,7 +472,7 @@ def load_leech_handlers():
                 "└ Set token.pickle or gdrive_id in /usetting → Add Files or Mirror/Leech Settings."
             )
         url, media_msg = _find_source(message, args)
-        if not url and not media_msg:
+        if not url and not media_msg and not args.bulk:
             return await message.reply_text(_notice("└ Reply to a file/link or provide an HTTP/HTTPS URL."))
         if args.select:
             token = uuid.uuid4().hex[:8]
@@ -410,13 +488,42 @@ def load_leech_handlers():
                 f"├ Pincode : <code>{pin}</code>\n└ Source : <code>{url or 'Replied media'}</code>",
                 reply_markup=InlineKeyboardMarkup(rows),
             )
-        sources = args.links or ([url] if url else [])
+        sources = await _bulk_sources(message, args, url, media_msg)
         if args.bulk or len(sources) > 1:
-            for source in sources[:args.bulk or len(sources)]:
-                item_args = replace(args, link=source)
-                _spawn_direct_task(message, item_args, source, None, mirror=True)
-            return await message.reply_text(_notice(f"└ Started {len(sources[:args.bulk or len(sources)])} sequential mirror task(s)."))
+            if not sources:
+                return await message.reply_text(_notice("└ No links or media found in the requested messages."))
+            _spawn_bulk_direct(message, args, sources, mirror=True)
+            return await message.reply_text(_notice(f"└ Started {len(sources)} sequential mirror task(s)."))
         _spawn_direct_task(message, args, url, media_msg, mirror=True)
+
+    @bot.on_message(filters.command([f"clink{suffix}"]))
+    async def clink_cmd(_, message):
+        if not is_authorized(message):
+            return await message.reply_text("◈ <b>Access Denied</b>\n└ Unauthorized user/chat.")
+        try:
+            args = parse_leech_args(message.text or message.caption)
+        except ValueError as exc:
+            return await message.reply_text(_notice(f"└ {exc}"))
+        user_data = DbManager.get_user_data(message.from_user.id)
+        enabled = [
+            key for key in ("gofile", "pixeldrain", "buzzheavier", "devuploads", "vikingfile", "streamwish")
+            if user_data.get(f"clink_{key}_enabled") and user_data.get(f"clink_{key}_credential")
+        ]
+        if not enabled:
+            return await message.reply_text(
+                "◈ <b>No Cloud Link Hosts Enabled</b>\n────────────────────────\n"
+                "└ Open /usetting → Tools (Convert), turn ON at least one host and set its API key."
+            )
+        url, media_msg = _find_source(message, args)
+        if not url and not media_msg and not args.bulk:
+            return await message.reply_text(
+                "Use <code>/clink https://file-url</code> or reply to Telegram media with /clink."
+            )
+        sources = await _bulk_sources(message, args, url, media_msg)
+        if args.bulk or len(sources) > 1:
+            _spawn_bulk_direct(message, args, sources, clink=True)
+            return await message.reply_text(_notice(f"└ Started {len(sources)} sequential Cloud Link task(s)."))
+        _spawn_direct_task(message, args, url, media_msg, clink=True)
 
     @bot.on_callback_query(filters.regex(r"^dl_sel_"))
     async def direct_selection_callback(_, query):

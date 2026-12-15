@@ -101,6 +101,8 @@ def task_engine_label(task: dict) -> str:
     stage = str(task.get("stage", "")).lower()
     if "gdrive" in stage or task.get("destination") == "gdrive":
         return "GDrive API"
+    if task.get("destination") == "clink":
+        return "Cloud Host API"
     if "upload" in stage:
         return "Telegram"
     if "split" in stage:

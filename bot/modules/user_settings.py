@@ -2,6 +2,7 @@ import os
 import re
 import asyncio
 import time
+import html
 from wzgram import filters
 from wzgram.types import InlineKeyboardMarkup, InlineKeyboardButton
 from bot.core.config_manager import ZxConfig
@@ -11,8 +12,60 @@ from bot.helper.security.security import is_authorized
 from bot.helper.common.utils import format_size
 from bot.helper.files.user_files import THUMB_DIR, USER_FILES_DIR
 from bot.helper.downloaders.gdrive_downloader import load_token
+from bot.helper.security.secret_store import encrypt_secret, decrypt_secret
 
 USER_INPUT_STATE = {}
+
+CLINK_TOOLS = {
+    "gofile": ("Gofile Tools", "Account token and optional folder ID. Find the token in your Gofile account."),
+    "buzzheavier": ("BuzzHeavier Tools", "Account ID for the BuzzHeavier API."),
+    "pixeldrain": ("PixelDrain Tools", "API key from your PixelDrain account API keys page."),
+    "devuploads": ("DevUploads Tools", "API key from your DevUploads account API section."),
+    "vikingfile": ("VikingFile Tools", "User hash/token from your VikingFile account."),
+    "streamwish": ("StreamWish", "API key from your StreamWish account API settings."),
+}
+
+
+def _credential_mask(value: str) -> str:
+    value = str(value or "")
+    if not value:
+        return "Not Set"
+    return "*" * max(4, len(value) - 4) + (value[-4:] if len(value) > 4 else "")
+
+
+def _tools_ui(uid):
+    rows = [[InlineKeyboardButton(name, callback_data=f"us_tool_{key}_{uid}")]
+            for key, (name, _guide) in CLINK_TOOLS.items()]
+    rows.append([InlineKeyboardButton("Back", callback_data=f"us_main_{uid}")])
+    text = (
+        "◈ <b>Tools (Convert) — Cloud Link Generator</b>\n"
+        "────────────────────────\n"
+        "• Toggle ON one or more hosts below and set your API Token / Account ID.\n"
+        "• Use /clink &lt;url&gt; or reply to any Telegram media with /clink.\n"
+        "• Enabled hosts will automatically upload your file and return shareable links."
+    )
+    return text, _buttons(rows)
+
+
+def _tool_ui(uid, key):
+    name, guide = CLINK_TOOLS[key]
+    data = DbManager.get_user_data(uid)
+    enabled = bool(data.get(f"clink_{key}_enabled", False))
+    credential = decrypt_secret(data.get(f"clink_{key}_credential", ""))
+    text = (
+        f"◈ <b>{name}</b>\n────────────────────────\n"
+        f"├ Status : <code>{'ON' if enabled else 'OFF'}</code>\n"
+        f"├ API Key / Token / Folder ID : <code>{html.escape(_credential_mask(credential))}</code>\n"
+        f"└ Setup : {guide}"
+    )
+    rows = [[InlineKeyboardButton("Turn OFF" if enabled else "Turn ON",
+                                  callback_data=f"us_tooltoggle_{key}_{uid}")]]
+    rows.append([InlineKeyboardButton("Change" if credential else "Set",
+                                      callback_data=f"us_toolset_{key}_{uid}")])
+    if credential:
+        rows.append([InlineKeyboardButton("Remove", callback_data=f"us_toolremove_{key}_{uid}")])
+    rows.append([InlineKeyboardButton("Back", callback_data=f"us_tools_{uid}")])
+    return text, _buttons(rows)
 
 
 def _start_input_timeout(uid: int, state: dict):
@@ -91,6 +144,7 @@ def build_usetting_ui(user):
         [InlineKeyboardButton("Mirror Settings", callback_data=f"us_mirror_{uid}")],
         [InlineKeyboardButton("Leech Settings", callback_data=f"us_leech_{uid}")],
         [InlineKeyboardButton("Add Files", callback_data=f"us_files_{uid}")],
+        [InlineKeyboardButton("Tools (Convert)", callback_data=f"us_tools_{uid}")],
         [InlineKeyboardButton("Close", callback_data=f"us_close_{uid}")],
     ])
 
@@ -213,6 +267,33 @@ def load_usetting_handlers():
             text, buttons = _leech_ui(uid)
         elif action == "files":
             text, buttons = _files_ui(uid)
+        elif action == "tools":
+            text, buttons = _tools_ui(uid)
+        elif action.startswith("tool_") or action.startswith("tooltoggle_") or action.startswith("toolset_") or action.startswith("toolremove_"):
+            kind, key = action.split("_", 1)
+            if key not in CLINK_TOOLS:
+                return await query.answer("Unknown host.", show_alert=True)
+            if kind == "tool":
+                text, buttons = _tool_ui(uid, key)
+            elif kind == "tooltoggle":
+                enable = not bool(data.get(f"clink_{key}_enabled", False))
+                if enable and not data.get(f"clink_{key}_credential"):
+                    return await query.answer("Set an API key/token first.", show_alert=True)
+                DbManager.update_user_data(uid, {f"clink_{key}_enabled": enable})
+                text, buttons = _tool_ui(uid, key)
+            elif kind == "toolremove":
+                DbManager.update_user_data(uid, {f"clink_{key}_credential": "", f"clink_{key}_enabled": False})
+                text, buttons = _tool_ui(uid, key)
+            else:
+                if query.message.chat.id != query.from_user.id:
+                    return await query.answer("Open /usetting in a private chat to enter credentials.", show_alert=True)
+                state = {"field": f"clink_credential_{key}", "msg": query.message}
+                USER_INPUT_STATE[uid] = state
+                _start_input_timeout(uid, state)
+                return await query.message.edit_text(
+                    f"Send the {CLINK_TOOLS[key][0]} API key/token now. Your message will be deleted after saving.",
+                    reply_markup=_buttons([[InlineKeyboardButton("Cancel", callback_data=f"us_tool_{key}_{uid}")]])
+                )
         elif action.startswith("file_"):
             kind = action.replace("file_", "")
             text, buttons = _file_panel(uid, kind)
@@ -285,6 +366,26 @@ def load_usetting_handlers():
             return
         field = state["field"]
         panel = state["msg"]
+        if field.startswith("clink_credential_"):
+            key = field.rsplit("_", 1)[1]
+            value = (message.text or "").strip()
+            if not value:
+                USER_INPUT_STATE[uid] = state
+                return await message.reply_text("Send a non-empty API token or key.")
+            updates = {f"clink_{key}_credential": encrypt_secret(value)}
+            if key == "gofile":
+                pieces = value.split(maxsplit=1)
+                updates[f"clink_{key}_credential"] = encrypt_secret(pieces[0])
+                updates["clink_gofile_folder"] = pieces[1] if len(pieces) > 1 else ""
+            DbManager.update_user_data(uid, updates)
+            _cancel_input_state(uid)
+            try:
+                await message.delete()
+            except Exception:
+                pass
+            text, buttons = _tool_ui(uid, key)
+            await panel.edit_text(text + "\n\n<b>Credential saved.</b>", reply_markup=buttons)
+            return
         if field.startswith("file_"):
             kind = field.split("_", 1)[1]
             doc = message.document

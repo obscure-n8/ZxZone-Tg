@@ -41,7 +41,11 @@ def _task_block(number: int, task: dict, now: float) -> str:
     name = str(task.get("file_name") or "Preparing task")
     if len(name) > _NAME_LIMIT:
         name = name[:_NAME_LIMIT - 1] + "…"
-    mode = "GDrive" if task.get("destination") == "gdrive" else "Leech"
+    mode = (
+        "GDrive" if task.get("destination") == "gdrive"
+        else "Cloud Link" if task.get("destination") == "clink"
+        else "Leech"
+    )
     past = format_time(now - task.get("started_at", now))
 
     lines = [
