@@ -60,7 +60,7 @@ def get_package_versions():
         "aria2": _binary_version("aria2c", ["--version"], r"aria2 version ([^\s]+)", "aria2"),
         "qBittorrent": _binary_version("qbittorrent-nox", ["--version"], r"v?([0-9]+(?:\.[0-9A-Za-z+-]+)+)", "qbittorrent-nox")
             or _binary_version("zx_worker", ["--version"], r"v?([0-9]+(?:\.[0-9A-Za-z+-]+)+)"),
-        "ZxZonegram": _dist_version("wzgram"),
+        "Wzgram": _dist_version("wzgram"),
         "rclone": _binary_version("rclone", ["version"], r"rclone v([^\s]+)", "rclone"),
         "yt-dlp": _dist_version("yt-dlp"),
         "ffmpeg": _binary_version("ffmpeg", ["-version"], r"ffmpeg version ([^\s]+)", "ffmpeg"),
