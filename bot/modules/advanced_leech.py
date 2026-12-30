@@ -622,9 +622,10 @@ def load_advanced_leech_handlers():
         uid = message.from_user.id if message.from_user else 0
         if mirror and not _mirror_configured(uid, DbManager.get_user_data(uid)):
             return await message.reply_text(
-                "◈ <b>Google Drive Not Configured</b>\n"
-                "└ Add token.pickle or rclone.conf in /usetting → Add Files, or ask the owner to configure Drive access. "
-                "gdrive_id only selects a folder; it does not replace authentication."
+                "◈ <b>Google Drive Access Missing</b>\n"
+                "└ GDrive ID only selects the destination folder. Uploads also need an OAuth token, "
+                "service-account access, or an authenticated rclone.conf. Add token.pickle or "
+                "rclone.conf in /usetting → Add Files, or ask the owner to configure Drive access."
             )
         args = message.text.split(maxsplit=1)
         if len(args) < 2 and message.reply_to_message:
@@ -700,9 +701,10 @@ def load_advanced_leech_handlers():
         uid = message.from_user.id if message.from_user else 0
         if mirror and not _mirror_configured(uid, DbManager.get_user_data(uid)):
             return await message.reply_text(
-                "◈ <b>Google Drive Not Configured</b>\n"
-                "└ Add token.pickle or rclone.conf in /usetting → Add Files, or ask the owner to configure Drive access. "
-                "gdrive_id only selects a folder; it does not replace authentication."
+                "◈ <b>Google Drive Access Missing</b>\n"
+                "└ GDrive ID only selects the destination folder. Uploads also need an OAuth token, "
+                "service-account access, or an authenticated rclone.conf. Add token.pickle or "
+                "rclone.conf in /usetting → Add Files, or ask the owner to configure Drive access."
             )
         try:
             transfer_args = parse_leech_args(message.text or message.caption or "")

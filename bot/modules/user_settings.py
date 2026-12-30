@@ -194,11 +194,13 @@ def _mirror_ui(uid):
         f"┌ Prefix : <code>{data.get('mirror_prefix') or 'None'}</code>\n"
         f"├ Suffix : <code>{data.get('mirror_suffix') or 'None'}</code>\n"
         f"├ Gofile Token : <code>{'Set' if data.get('gofile_token') else 'Not Set'}</code>\n"
-        f"└ GDrive ID : <code>{data.get('gdrive_id') or 'Not Set'}</code>"
+        f"└ GDrive ID : <code>{data.get('gdrive_id') or 'Not Set'}</code>\n\n"
+        "GDrive ID selects the destination folder; Drive access still needs an OAuth token, "
+        "service account, or authenticated rclone.conf."
     )
     rows = [
         [InlineKeyboardButton("Mirror Prefix", callback_data=f"us_edit_mirror_prefix_{uid}"), InlineKeyboardButton("Mirror Suffix", callback_data=f"us_edit_mirror_suffix_{uid}")],
-        [InlineKeyboardButton("Gofile Token", callback_data=f"us_edit_gofile_token_{uid}"), InlineKeyboardButton("gdrive_id", callback_data=f"us_gdrive_id_{uid}")],
+        [InlineKeyboardButton("Gofile Token", callback_data=f"us_edit_gofile_token_{uid}"), InlineKeyboardButton("GDrive ID", callback_data=f"us_gdrive_id_{uid}")],
         [InlineKeyboardButton("Back", callback_data=f"us_main_{uid}")],
     ]
     return text, _buttons(rows)
@@ -213,14 +215,12 @@ def _leech_ui(uid):
         f"┌ Prefix : <code>{data.get('file_prefix') or ZxConfig.FILE_PREFIX or 'None'}</code>\n"
         f"├ Suffix : <code>{data.get('file_suffix') or ZxConfig.FILE_SUFFIX or 'None'}</code>\n"
         f"├ Thumbnail : <code>{'Set' if thumb else 'Not Set'}</code>\n"
-        f"├ Upload As : <code>{'Media' if media else 'Document'}</code>\n"
-        f"└ gdrive_id : <code>{data.get('gdrive_id') or 'Not Set'}</code>"
+        f"└ Upload As : <code>{'Media' if media else 'Document'}</code>"
     )
     rows = [
         [InlineKeyboardButton("Leech Prefix", callback_data=f"us_edit_file_prefix_{uid}"), InlineKeyboardButton("Leech Suffix", callback_data=f"us_edit_file_suffix_{uid}")],
         [InlineKeyboardButton("Thumbnail", callback_data=f"us_thumb_{uid}"), InlineKeyboardButton(f"Upload As: {'Media' if media else 'Document'}", callback_data=f"us_media_{uid}")],
         [InlineKeyboardButton("Split Size", callback_data=f"us_edit_split_size_{uid}"), InlineKeyboardButton("Leech Destination", callback_data=f"us_edit_leech_dest_{uid}")],
-        [InlineKeyboardButton("gdrive_id", callback_data=f"us_gdrive_id_{uid}")],
         [InlineKeyboardButton("Back", callback_data=f"us_main_{uid}")],
     ]
     return text, _buttons(rows)
@@ -249,8 +249,9 @@ def _files_ui(uid):
 def _gdrive_id_panel(uid):
     value = DbManager.get_user_data(uid).get("gdrive_id") or ""
     text = (
-        "◈ <b>Google Drive gdrive_id</b>\n────────────────────────\n"
-        f"└ Current : <code>{value or 'Not Set'}</code>"
+        "◈ <b>Google Drive Folder ID</b>\n────────────────────────\n"
+        f"├ Current : <code>{value or 'Not Set'}</code>\n"
+        "└ This only selects the upload folder. Uploads also require Drive authentication."
     )
     rows = [[InlineKeyboardButton("Change" if value else "Set", callback_data=f"us_edit_gdrive_id_{uid}")]]
     if value:
@@ -473,7 +474,7 @@ def load_usetting_handlers():
         except Exception: pass
         if field == "gdrive_id":
             text, buttons = _gdrive_id_panel(uid)
-            text = "◈ <b>Google Drive gdrive_id</b>\n────────────────────────\nYour gdrive_id has been saved!"
+            text = "◈ <b>Google Drive Folder ID</b>\n────────────────────────\nYour folder ID has been saved."
         elif field.startswith("mirror_") or field == "gofile_token":
             text, buttons = _mirror_ui(uid)
         else:

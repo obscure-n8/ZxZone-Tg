@@ -52,8 +52,9 @@ async def _rclone_upload(paths, *, uid, user_data, reporter, destination_name):
     config_path = _rclone_config(uid)
     if not binary or not config_path:
         raise DriveCredentialsMissing(
-            "Google Drive needs token.pickle or a configured service account; "
-            "rclone fallback also requires rclone and rclone.conf."
+            "Google Drive upload requires an OAuth token or service-account access, "
+            "or both the rclone executable and an authenticated rclone.conf. "
+            "A GDrive folder ID only selects the destination; it cannot authenticate uploads."
         )
     remote, configured = _rclone_remote(config_path)
     config = configparser.RawConfigParser()
@@ -157,7 +158,8 @@ def _build_service(uid: int, user_data: dict):
         credentials = pick_token(uid)
     if credentials is None:
         raise DriveCredentialsMissing(
-            "Google Drive is not configured. Set token.pickle or gdrive_id in /usetting."
+            "Google Drive upload needs an OAuth token or service-account access. "
+            "A GDrive folder ID only selects the destination; it cannot authenticate uploads."
         )
     return build("drive", "v3", credentials=credentials, cache_discovery=False)
 

@@ -82,6 +82,8 @@ The command suffix is configurable through `CMD_SUFFIX`. If a suffix is configur
 
 Opens the personal settings interface for the current Telegram user. Changes are stored per user where supported. The panel provides its own interactive controls and prompts; this README intentionally keeps the panel details inside the bot rather than duplicating every option here.
 
+For Google Drive mirroring, set the destination **GDrive ID** under **Mirror Settings**. This folder ID does not grant Drive access by itself: uploads also require an OAuth `token.pickle`, configured service-account access, or an authenticated `rclone.conf` (with `rclone` installed).
+
 ### Owner Settings — `/bsetting`
 
 Opens the owner-only control panel. It provides runtime feature controls and editable configuration values. Access is restricted to the configured owner. The panel itself displays the available controls and current values.

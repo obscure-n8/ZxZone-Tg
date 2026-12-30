@@ -466,9 +466,10 @@ def load_leech_handlers():
         uid = message.from_user.id if message.from_user else 0
         if not _mirror_configured(uid):
             return await message.reply_text(
-                "◈ <b>Google Drive Not Configured</b>\n────────────────────────\n"
-                "└ Add token.pickle or rclone.conf in /usetting → Add Files, or ask the owner to configure Drive access. "
-                "gdrive_id only selects a folder; it does not replace authentication."
+                "◈ <b>Google Drive Access Missing</b>\n────────────────────────\n"
+                "└ GDrive ID only selects the destination folder. Uploads also need an OAuth token, "
+                "service-account access, or an authenticated rclone.conf. Add token.pickle or "
+                "rclone.conf in /usetting → Add Files, or ask the owner to configure Drive access."
             )
         url, media_msg = _find_source(message, args)
         if not url and not media_msg and not args.bulk:
