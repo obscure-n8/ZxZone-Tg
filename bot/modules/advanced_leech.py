@@ -359,10 +359,15 @@ async def _run_qbt_inner(task, client, magnet_or_url, custom_name=None, transfer
     if task.get("cancelled"):
         raise asyncio.CancelledError
     before = {t.hash for t in await asyncio.to_thread(client.torrents_info)}
-    await asyncio.to_thread(
-        client.torrents_add, urls=magnet_or_url,
-        save_path=os.path.abspath(folder), is_paused=False,
-    )
+    try:
+        await asyncio.to_thread(
+            client.torrents_add, urls=magnet_or_url,
+            save_path=os.path.abspath(folder), is_paused=False,
+        )
+    except ValueError:
+        LOGGER.warning(
+            "qBittorrent returned a non-JSON torrent-add response; checking for the torrent"
+        )
     torrent = None
     for _ in range(40):
         if task.get("cancelled"):
