@@ -31,7 +31,9 @@ from bot.helper.common.utils import format_size
 import html
 from bot.helper.uploaders.gdrive_uploader import upload_to_gdrive
 from bot.helper.uploaders.clink_uploader import upload_files_to_hosts
-from bot.helper.files.user_files import user_token_path, GLOBAL_TOKEN, ROOT_TOKEN, GLOBAL_ACCOUNTS_DIR
+from bot.helper.files.user_files import (
+    user_token_path, GLOBAL_TOKEN, ROOT_TOKEN, GLOBAL_ACCOUNTS_DIR, USER_FILES_DIR,
+)
 from wzgram.types import InlineKeyboardMarkup, InlineKeyboardButton
 import random
 
@@ -60,26 +62,21 @@ def _notice(body: str) -> str:
     )
 
 
-def _mirror_configured(uid: int, user_data: dict) -> bool:
-    if user_data.get("gdrive_id") or ZxConfig.GDRIVE_ID or ZxConfig.CLOUD_FOLDER_ID:
-        if (
-            os.path.isfile(user_token_path(uid))
-            or os.path.isfile(GLOBAL_TOKEN)
-            or os.path.isfile(ROOT_TOKEN)
-            or (os.path.isdir(GLOBAL_ACCOUNTS_DIR) and any(
-                name.lower().endswith(".json")
-                for name in os.listdir(GLOBAL_ACCOUNTS_DIR)
-            ))
-        ):
-            return True
+def _mirror_configured(uid: int) -> bool:
     return (
         os.path.isfile(user_token_path(uid))
         or os.path.isfile(GLOBAL_TOKEN)
         or os.path.isfile(ROOT_TOKEN)
-        or (os.path.isdir(GLOBAL_ACCOUNTS_DIR) and any(
-            name.lower().endswith(".json")
-            for name in os.listdir(GLOBAL_ACCOUNTS_DIR)
-        ))
+        or (
+            os.path.isdir(GLOBAL_ACCOUNTS_DIR)
+            and any(
+                name.lower().endswith(".json")
+                for _, _, names in os.walk(GLOBAL_ACCOUNTS_DIR)
+                for name in names
+            )
+        )
+        or os.path.isfile(os.path.join(USER_FILES_DIR, str(uid), "rclone.conf"))
+        or os.path.isfile(os.path.abspath("rclone.conf"))
     )
 
 
@@ -467,11 +464,11 @@ def load_leech_handlers():
         except ValueError as e:
             return await message.reply_text(_notice(f"└ {e}"))
         uid = message.from_user.id if message.from_user else 0
-        user_data = DbManager.get_user_data(uid)
-        if not _mirror_configured(uid, user_data):
+        if not _mirror_configured(uid):
             return await message.reply_text(
                 "◈ <b>Google Drive Not Configured</b>\n────────────────────────\n"
-                "└ Set token.pickle or gdrive_id in /usetting → Add Files or Mirror/Leech Settings."
+                "└ Add token.pickle or rclone.conf in /usetting → Add Files, or ask the owner to configure Drive access. "
+                "gdrive_id only selects a folder; it does not replace authentication."
             )
         url, media_msg = _find_source(message, args)
         if not url and not media_msg and not args.bulk:

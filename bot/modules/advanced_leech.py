@@ -618,7 +618,8 @@ def load_advanced_leech_handlers():
         if mirror and not _mirror_configured(uid, DbManager.get_user_data(uid)):
             return await message.reply_text(
                 "◈ <b>Google Drive Not Configured</b>\n"
-                "└ Set token.pickle or gdrive_id in /usetting."
+                "└ Add token.pickle or rclone.conf in /usetting → Add Files, or ask the owner to configure Drive access. "
+                "gdrive_id only selects a folder; it does not replace authentication."
             )
         args = message.text.split(maxsplit=1)
         if len(args) < 2 and message.reply_to_message:
@@ -695,7 +696,8 @@ def load_advanced_leech_handlers():
         if mirror and not _mirror_configured(uid, DbManager.get_user_data(uid)):
             return await message.reply_text(
                 "◈ <b>Google Drive Not Configured</b>\n"
-                "└ Set token.pickle or gdrive_id in /usetting."
+                "└ Add token.pickle or rclone.conf in /usetting → Add Files, or ask the owner to configure Drive access. "
+                "gdrive_id only selects a folder; it does not replace authentication."
             )
         try:
             transfer_args = parse_leech_args(message.text or message.caption or "")

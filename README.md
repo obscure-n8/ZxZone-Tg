@@ -63,6 +63,8 @@ The command suffix is configurable through `CMD_SUFFIX`. If a suffix is configur
 | `/leech` | Open the direct-transfer command handler | According to bot authorization |
 | `/ytdlleech` | Open the supported media-link handler | According to bot authorization and feature settings |
 | `/qbleech` | Open the advanced transfer handler | According to bot authorization and feature settings |
+| `/mirror` | Upload a link or replied media to Google Drive | According to bot authorization and Drive configuration |
+| `/stats` | Show installed package versions and task limits | According to bot authorization |
 | `/usetting` | Open personal preferences | Authorized users |
 | `/bsetting` | Open the owner control panel | Owner only |
 | `/auth` | Authorize a user or chat | Owner only |
@@ -111,7 +113,7 @@ Sample templates are included as `config_sample.py` (for `config.py`) and `.env.
 | `OWNER_ID` | Numeric Telegram ID of the owner |
 
 
-`MONGO_URI` is optional; without it, user and owner setting changes will not persist across restarts. Other configuration values are grouped in `config_sample.py`. Configure only the integrations you intend to use.
+`MONGO_URI` is optional. Without it, user preferences are stored in `user_files/user_settings.sqlite3`; owner-managed settings from `/bsetting` still require MongoDB. Keep `user_files/` on persistent storage to retain user preferences across restarts. Colab runtimes are temporary, so their local SQLite settings disappear when the runtime is reset. Other configuration values are grouped in `config_sample.py`. Configure only the integrations you intend to use.
 
 **Important:** Never commit `config.py`, bot tokens, API hashes, database credentials, session strings, or provider API keys to a public repository. Store secrets in your deployment platform's protected environment settings.
 
@@ -191,7 +193,7 @@ docker compose version
 ### 2. Get the source and configure
 
 ```bash
-git clone YOUR_REPOSITORY_URL zxzone
+git clone https://github.com/obscure-n8/ZxZone-Tg.git zxzone
 cd zxzone
 cp .env.example .env
 chmod 600 .env
@@ -237,7 +239,7 @@ Compose does not run `update.py`, so the code changes only when you pull and reb
 | `data/downloads/` | Working files for tasks |
 | `data/logs/` | `zxzone.log` |
 | `data/thumbnails/` | Custom user thumbnails |
-| `data/user_files/` | Uploaded `Cookies.txt` and `Token.pickle` files |
+| `data/user_files/` | Uploaded credentials, `rclone.conf`, and `user_settings.sqlite3` |
 
 Back up `.env` and `data/` privately. Tasks do not resume after a restart, and an interrupted task can leave files behind. To clear them:
 
@@ -256,7 +258,7 @@ No ports are published. The qBittorrent WebUI listens only on `127.0.0.1` inside
 Add `API_ID`, `API_HASH`, `BOT_TOKEN`, `OWNER_ID` and (optionally) `MONGO_URI` in the Colab **Secrets** panel and enable notebook access for each. Then run these cells.
 
 ```python
-!git clone YOUR_REPOSITORY_URL zxzone
+!git clone https://github.com/obscure-n8/ZxZone-Tg.git zxzone
 %cd zxzone
 !apt-get -qq update && apt-get -qq install -y ffmpeg mediainfo libmagic1 p7zip-full aria2
 !pip install -q -r requirements.txt
@@ -280,6 +282,8 @@ os.environ["DISABLE_TORRENTS"] = "true"
 ```
 
 Stop the cell to stop the bot. To update, run `!git pull` inside the project folder and start the last cell again. A setting saved in MongoDB through `/bsetting` overrides the environment value, so make sure torrents are not switched back on there.
+
+User preferences, including the Google Drive folder ID set in `/usetting`, are kept in the runtime's local SQLite database when `MONGO_URI` is unset. Colab deletes that database when its runtime is reset; configure `MONGO_URI` if preferences must survive runtime resets.
 
 ## Heroku Deployment
 
