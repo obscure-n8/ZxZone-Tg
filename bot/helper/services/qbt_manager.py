@@ -132,7 +132,6 @@ class QbtManager:
         self._proc = await asyncio.create_subprocess_exec(
             binary,
             f"--profile={profile}",
-            "--confirm-legal-notice",
             stdout=asyncio.subprocess.DEVNULL,
             stderr=asyncio.subprocess.DEVNULL,
         )
