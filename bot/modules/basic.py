@@ -13,27 +13,21 @@ def load_basic_handlers():
 
     @bot.on_message(filters.command([f"start{suffix}"]))
     async def start_cmd(_, message):
-        buttons = []
-        row = []
-        if ZxConfig.UPDATES_CHANNEL_URL:
-            row.append(InlineKeyboardButton("Updates", url=ZxConfig.UPDATES_CHANNEL_URL))
-        if ZxConfig.SUPPORT_GROUP_URL:
-            row.append(InlineKeyboardButton("Support", url=ZxConfig.SUPPORT_GROUP_URL))
-        if row:
-            buttons.append(row)
-
         user_mention = message.from_user.mention if message.from_user else "User"
         text = (
             "◈ <b>𝗭𝘅𝗭𝗼𝗻𝗲 𝗖𝗹𝗼𝘂𝗱 𝗘𝗻𝗴𝗶𝗻𝗲</b>\n"
             "────────────────────────\n"
-            f"┌ User   : {user_mention}\n"
-            "├ Status : Online & Operational\n"
-            "├ Engine : Direct | yt-dlp | qBittorrent\n"
-            f"└ Help   : Send /help{suffix} for commands"
+            f"➲ <b>User : {user_mention}</b>\n\n"
+            "➲ <b>Hello! I am ZxZone, your high-performance assistant built for "
+            "effortless cloud mirroring and Telegram leeching.</b>\n\n"
+            "➲ <b>Type /help to unlock the full command list.</b>"
         )
         await message.reply_text(
             text,
-            reply_markup=InlineKeyboardMarkup(buttons) if buttons else None,
+            reply_markup=InlineKeyboardMarkup([[
+                InlineKeyboardButton("Repo", url="https://github.com/obscure-n8/ZxZone-Tg"),
+                InlineKeyboardButton("Team", url="https://t.me/teamzxzoneupdatesofficial"),
+            ]]),
             disable_web_page_preview=True,
         )
 

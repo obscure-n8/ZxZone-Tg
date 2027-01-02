@@ -11,6 +11,7 @@ from bot.core.db_manager import DbManager
 from bot.core.zx_client import ZxClient
 from bot.helper.security.security import is_authorized
 from bot.helper.common.utils import format_size
+from bot.helper.files.split_limits import split_size
 from bot.helper.files.user_files import THUMB_DIR, USER_FILES_DIR
 from bot.helper.downloaders.gdrive_downloader import load_token
 from bot.helper.security.secret_store import encrypt_secret, decrypt_secret
@@ -161,22 +162,19 @@ def _has_user_file(uid, kind):
 def build_usetting_ui(user):
     uid = user.id
     data = DbManager.get_user_data(uid)
-    mirror_prefix = data.get("mirror_prefix", "") or "None"
-    mirror_suffix = data.get("mirror_suffix", "") or "None"
-    leech_prefix = data.get("file_prefix", ZxConfig.FILE_PREFIX) or "None"
-    leech_suffix = data.get("file_suffix", ZxConfig.FILE_SUFFIX) or "None"
-    as_media = data.get("upload_as_media", ZxConfig.UPLOAD_AS_MEDIA)
-    has_thumb = os.path.exists(os.path.join(THUMB_DIR, f"{uid}.jpg")) or bool(data.get("thumb_file_id"))
+    destination = (
+        data.get("leech_dest")
+        or data.get("dump_chat_id")
+        or ZxConfig.EL_CHANNEL
+        or "Default"
+    )
+    max_split_size = format_size(split_size(data))
     text = (
         "◈ <b>𝗭𝘅𝗭𝗼𝗻𝗲 𝗨𝘀𝗲𝗿 𝗦𝗲𝘁𝘁𝗶𝗻𝗴𝘀</b>\n"
         "────────────────────────\n"
         f"┌ User : {user.mention}\n"
-        f"├ Mirror Prefix : <code>{mirror_prefix}</code>\n"
-        f"├ Mirror Suffix : <code>{mirror_suffix}</code>\n"
-        f"├ Leech Prefix : <code>{leech_prefix}</code>\n"
-        f"├ Leech Suffix : <code>{leech_suffix}</code>\n"
-        f"├ Upload As : <code>{'Media' if as_media else 'Document'}</code>\n"
-        f"└ Thumbnail : <code>{'Set' if has_thumb else 'Not Set'}</code>"
+        f"├ DC : <code>{destination}</code>\n"
+        f"└ Split Size : <code>{max_split_size}</code>"
     )
     return text, _buttons([
         [InlineKeyboardButton("Mirror Settings", callback_data=f"us_mirror_{uid}")],
